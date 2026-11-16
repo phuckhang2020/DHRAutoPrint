@@ -72,4 +72,5 @@ hoặc commit message. Có thể dùng chúng trên máy để kiểm thử th�
 ## Việc còn mở
 
 - Chưa kiểm chứng in trên máy in vật lý (máy phát triển chỉ có máy in ảo).
-- Cần người dùng thử tay toàn bộ giao diện song ngữ và tính năng sao chép ánh xạ.
+- Cần người dùng thử tay toàn bộ giao diện song ngữ, tính năng sao chép ánh xạ và
+  Nhân bản SKU / Sao chép tài liệu (`cloneDocument` trong `web/app.js`).

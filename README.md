@@ -72,7 +72,14 @@ mã nguồn cần đóng ứng dụng và build lại.
    Các nguồn Sub-Batch cần thứ tự sub-batch. Với các worksheet cùng format
    (vd mỗi sheet là một sub-batch), cấu hình ánh xạ cho một sheet rồi dùng
    **Sao chép ánh xạ sang worksheet khác**.
-7. Nhấn **Lưu cấu hình**.
+7. **Dùng lại cấu hình:** khi SKU hoặc tài liệu mới có template giống cái đã
+   cấu hình, dùng **Nhân bản SKU** (sao chép cả SKU với mã SKU mới, đổi được mã
+   từng tài liệu) hoặc **Sao chép tài liệu** (sang SKU hiện tại hay SKU khác với
+   mã tài liệu mới). Worksheet, ánh xạ và tùy chọn version được giữ nguyên; mã
+   tài liệu cũ trong đường dẫn template được thay bằng mã mới, và có thể tìm/thay
+   thêm một chuỗi trong đường dẫn (vd tên thư mục). Nếu tên file template không
+   khớp mã tài liệu, ứng dụng hiện cảnh báo để bạn chọn lại template.
+8. Nhấn **Lưu cấu hình**.
 
 ## Nhập dữ liệu và in
 

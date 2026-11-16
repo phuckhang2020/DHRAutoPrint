@@ -196,6 +196,49 @@ function copyMappings(v, source, targets, autoAssign) {
   v.mappings = [...kept.slice(0, insertAt), ...copies, ...kept.slice(insertAt)];
   return { copied: copies.length, sheets: ordered.length, assigned, warnings };
 }
+// Tên file template (không đuôi) phải là mã tài liệu hoặc bắt đầu bằng "<mã>_" (giống jobs.rs).
+function templateStem(path) { return String(path || "").split(/[\\/]/).pop().replace(/\.[^.]*$/, ""); }
+function templateMatches(path, number) {
+  const stem = templateStem(path);
+  return stem === number || stem.startsWith(`${number}_`);
+}
+function retargetPath(path, oldNumber, newNumber, options) {
+  let next = path || "";
+  if (!next) return next;
+  if (options.replaceNumber && oldNumber && oldNumber !== newNumber) next = next.split(oldNumber).join(newNumber);
+  if (options.find) next = next.split(options.find).join(options.replace || "");
+  return next;
+}
+// Sao chép tài liệu (kèm version, template, worksheet, ánh xạ) với mã mới.
+// scope: "active" = version hiện hành (không có thì lấy tất cả), "selected" = version selectedIndex, "all".
+function cloneDocument(doc, number, name, scope, selectedIndex, options) {
+  const copy = structuredClone(doc);
+  copy.number = number; copy.name = name;
+  if (scope === "active") {
+    const active = copy.versions.filter((v) => v.version && v.version === doc.active_version);
+    if (active.length) copy.versions = active;
+  } else if (scope === "selected" && copy.versions[selectedIndex]) {
+    copy.versions = [copy.versions[selectedIndex]];
+  }
+  if (!copy.versions.some((v) => v.version && v.version === copy.active_version)) {
+    copy.active_version = copy.versions.length === 1 ? copy.versions[0].version : "";
+  }
+  for (const v of copy.versions) v.template = retargetPath(v.template, doc.number, number, options);
+  return copy;
+}
+function pathOptions(data) {
+  return { replaceNumber: Boolean(data.replaceNumber), find: data.find || "", replace: data.replace || "" };
+}
+function pathFields() {
+  return [
+    { type: "checkbox", name: "replaceNumber", checked: true, label: t("clone.replaceNumber") },
+    { name: "find", label: t("clone.find"), required: false, placeholder: t("clone.findPlaceholder") },
+    { name: "replace", label: t("clone.replace"), required: false },
+  ];
+}
+function mismatchCount(docs) {
+  return docs.reduce((sum, d) => sum + d.versions.filter((v) => v.template && !templateMatches(v.template, d.number)).length, 0);
+}
 function templateStatus(version) {
   const entry = version.template ? state.templateSheets[version.template] : null;
   if (entry === "loading") return t("version.sheetsLoading");
@@ -344,10 +387,10 @@ function skuDetails() {
   const sheetRows = v?.sheets.map((sheet, index) => `<tr><td>${sheetControl(sheets, `data-scope="sheet" data-index="${index}" data-field="name"`, sheet.name, t("sheets.name"))}</td><td><input class="short" type="number" min="1" data-scope="sheet" data-index="${index}" data-field="sublot_index" value="${sheet.sublot_index === null ? "" : sheet.sublot_index + 1}" placeholder="—" aria-label="${e(t("map.sublotOrder"))}"></td><td>${button(t("common.delete"), "remove-sheet", "danger small", `data-index="${index}"`)}</td></tr>`) || [];
   const mapRows = v?.mappings.map((m, index) => mappingRow(m, index, sheets)) || [];
   const canCopy = v && v.mappings.some((m) => m.sheet) && v.sheets.filter((s) => s.name).length >= 2;
-  return `<div class="stack"><div class="card"><div class="card-heading"><div><h2>${e(sku.code)}</h2><p>${e(t("sku.detailText"))}</p></div>${button(t("sku.delete"), "delete-sku", "danger small")}</div>
+  return `<div class="stack"><div class="card"><div class="card-heading"><div><h2>${e(sku.code)}</h2><p>${e(t("sku.detailText"))}</p></div><div class="actions">${button(t("sku.clone"), "clone-sku", "secondary small")}${button(t("sku.delete"), "delete-sku", "danger small")}</div></div>
     <div class="form-grid two">${field(t("sku.code"), "sku", "code", sku.code)}${field("Family", "sku", "family", sku.family, { options: state.settings.families.map((f) => [f.name, f.name]), placeholder: t("sku.chooseFamily") })}</div>
     <div class="section-title"><h3>${e(t("sku.docsTitle"))}</h3>${button(t("sku.addDoc"), "add-doc", "secondary small")}</div>${table(["Document number", t("sku.activeVersion"), t("sku.versions"), ""], docRows, t("sku.noDocs"))}</div>
-    ${doc ? `<div class="card"><div class="card-heading"><div><h2>${e(t("doc.title", { number: doc.number }))}</h2><p>${e(t("doc.text"))}</p></div>${button(t("doc.delete"), "delete-doc", "danger small")}</div>
+    ${doc ? `<div class="card"><div class="card-heading"><div><h2>${e(t("doc.title", { number: doc.number }))}</h2><p>${e(t("doc.text"))}</p></div><div class="actions">${button(t("doc.clone"), "clone-doc", "secondary small")}${button(t("doc.delete"), "delete-doc", "danger small")}</div></div>
       <div class="form-grid two">${field("Document number", "doc", "number", doc.number)}${field(t("doc.name"), "doc", "name", doc.name)}</div>
       <div class="section-title"><div><h3>${e(t("doc.versionsTitle"))}</h3><p class="help">${e(t("doc.versionsHelp"))}</p></div><div class="actions">${v && v.version && v.version !== doc.active_version ? button(t("doc.deleteVersion"), "delete-version", "danger small") : ""}${button(t("doc.addVersion"), "add-version", "secondary small")}</div></div>
       ${doc.versions.length ? `<div class="form-grid two"><label class="field">${e(t("doc.editing"))}<select data-scope="selection" data-field="version">${selectOptions(versionOptions, String(state.version))}</select></label>${field(t("sku.activeVersion"), "doc", "active_version", doc.active_version, { options: doc.versions.filter((x) => x.version).map((x) => [x.version, x.version]), placeholder: t("sku.notChosen") })}</div>` : `<div class="banner">${e(t("doc.noVersions"))}</div>`}
@@ -355,6 +398,7 @@ function skuDetails() {
         ${field(t("version.name"), "version", "version", v.version, { placeholder: t("version.namePlaceholder"), readonly: versionLocked })}
         ${field(t("version.sublots"), "version", "max_sublots", v.max_sublots ?? "", { type: "number", min: 1, placeholder: t("version.sublotsPlaceholder") })}
         <label class="field">${e(t("version.template"))}<button type="button" class="button secondary" data-action="pick-template">${e(t("version.pickTemplate"))}</button></label>
+        ${v.template && !templateMatches(v.template, doc.number) ? `<div class="wide banner">${e(t("version.templateMismatch", { number: doc.number }))}</div>` : ""}
         <div class="wide help"><div class="code">${e(v.template || t("version.noTemplate"))}</div>${v.template ? `<div class="template-sheets"><span>${e(templateStatus(v))}</span>${button(t("version.reloadSheets"), "reload-sheets", "secondary small")}<label class="check"><input type="checkbox" data-scope="selection" data-field="skip-revision-history" ${state.skipRevisionHistory ? "checked" : ""}> ${e(t("version.skipRevision"))}</label></div>` : ""}</div>
         <label class="check wide"><input type="checkbox" data-scope="version" data-field="check_version" ${v.check_version ? "checked" : ""}> ${e(t("version.checkVersion"))}</label>
         <label class="field">${e(t("version.checkSheet"))}${sheetControl(sheets, 'data-scope="version" data-field="version_sheet"', v.version_sheet, t("version.checkSheet"))}</label>
@@ -516,6 +560,53 @@ async function action(name, node) {
         const next = selectedVersion() ? structuredClone(selectedVersion()) : { template: "", check_version: false, version_sheet: "", version_cell: "", max_sublots: null, sheets: [], mappings: [] };
         next.version = version; doc.versions.push(next); state.version = doc.versions.length - 1; markDirty();
       }); return;
+    case "clone-sku": {
+      const sku = selectedSku();
+      const fields = [
+        { name: "code", label: t("clone.newSku") },
+        { name: "family", label: "Family", options: [["", t("sku.chooseFamily")], ...state.settings.families.map((f) => [f.name, f.name])], value: sku.family, required: false },
+        ...(sku.documents.length ? [{ type: "heading", label: t("clone.docsHeading") }] : []),
+        ...sku.documents.map((d, i) => ({ name: `doc:${i}`, label: t("clone.docField", { number: d.number, name: d.name || "—" }), value: d.number, required: false })),
+        ...(sku.documents.length ? [{ name: "scope", label: t("clone.versions"), options: [["active", t("clone.versionsActive")], ["all", t("clone.versionsAll")]], value: "active" }, ...pathFields()] : []),
+      ];
+      dialog(t("clone.skuTitle"), t("clone.skuText", { code: sku.code }), fields, (data) => {
+        const code = data.code.trim();
+        if (!code || state.settings.skus.some((s) => s.code === code)) throw t("dlg.skuInvalid");
+        const options = pathOptions(data);
+        const documents = [];
+        sku.documents.forEach((d, i) => {
+          const number = (data[`doc:${i}`] || "").trim();
+          if (!number) return;
+          if (documents.some((x) => x.number === number)) throw t("clone.duplicateDoc", { number });
+          documents.push(cloneDocument(d, number, d.name, data.scope, 0, options));
+        });
+        state.settings.skus.push({ code, family: data.family || "", documents });
+        state.sku = state.settings.skus.length - 1; resetDocSelection(); markDirty();
+        const check = mismatchCount(documents);
+        toast(`${t("clone.done", { count: documents.length })}${check ? t("clone.doneCheck", { count: check }) : ""}`, check > 0);
+      }); return;
+    }
+    case "clone-doc": {
+      const doc = selectedDoc();
+      const fields = [
+        { name: "sku", label: t("clone.targetSku"), options: state.settings.skus.map((s, i) => [String(i), s.code]), value: String(state.sku) },
+        { name: "number", label: t("clone.newDoc"), value: doc.number },
+        { name: "name", label: t("doc.name"), value: doc.name, required: false },
+        { name: "scope", label: t("clone.versions"), options: [["selected", t("clone.versionsSelected")], ["active", t("clone.versionsActive")], ["all", t("clone.versionsAll")]], value: "selected" },
+        ...pathFields(),
+      ];
+      const selectedIndex = state.version;
+      dialog(t("clone.docTitle"), t("clone.docText", { number: doc.number }), fields, (data) => {
+        const target = state.settings.skus[Number(data.sku)];
+        const number = data.number.trim();
+        if (!target || !number || target.documents.some((d) => d.number === number)) throw t("dlg.docInvalid");
+        const copy = cloneDocument(doc, number, (data.name || "").trim(), data.scope, selectedIndex, pathOptions(data));
+        target.documents.push(copy);
+        state.sku = Number(data.sku); state.doc = target.documents.length - 1; state.version = 0; markDirty();
+        const check = mismatchCount([copy]);
+        toast(`${t("clone.done", { count: 1 })}${check ? t("clone.doneCheck", { count: check }) : ""}`, check > 0);
+      }); return;
+    }
     case "delete-sku":
       dialog(t("sku.delete"), t("dlg.deleteSkuText", { code: selectedSku().code }), [], () => {
         state.settings.skus.splice(state.sku, 1); state.sku = Math.max(0, state.sku - 1); resetDocSelection(); markDirty();

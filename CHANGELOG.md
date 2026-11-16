@@ -5,6 +5,15 @@ bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-17
+
+### Tính năng
+
+- **Nhân bản SKU** và **Sao chép tài liệu**: dùng lại template, worksheet và
+  ánh xạ cho SKU/mã tài liệu khác; tự thay mã tài liệu (và chuỗi tùy chọn)
+  trong đường dẫn template.
+- Cảnh báo khi tên file template không khớp mã tài liệu.
+
 ## [0.1.0] - 2026-11-17
 
 Phiên bản phát hành đầu tiên.
@@ -30,5 +39,6 @@ Phiên bản phát hành đầu tiên.
 ### Đã biết
 - Chưa kiểm chứng in trên máy in vật lý.
 
-[Unreleased]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/phuckhang2020/DHRAutoPrint/releases/tag/v0.1.0
