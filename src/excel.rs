@@ -1,0 +1,265 @@
+use crate::tr;
+use std::io::Write;
+use std::os::windows::process::CommandExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+
+use crate::jobs::{Plan, PrintJob, check_workbook, file_hash};
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ExcelResult {
+    pub ok: bool,
+    pub phase: String,
+    pub printer: String,
+    pub printer_supported: bool,
+    pub printer_warning: String,
+    pub sent: Vec<String>,
+    pub current: String,
+    pub error: String,
+}
+
+#[derive(Serialize)]
+struct ExcelJob<'a> {
+    #[serde(flatten)]
+    job: &'a PrintJob,
+    copy: String,
+}
+
+/// Nơi nhận bản in: một máy in cụ thể (tên rỗng = máy in mặc định) hoặc xuất PDF để kiểm thử.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Target {
+    Printer { name: String },
+    Pdf,
+}
+
+pub enum Mode<'a> {
+    /// Ghi dữ liệu vào bản sao và kiểm tra, không in.
+    Validate,
+    /// Gửi lệnh in; máy in phải trùng với lúc xem trước.
+    Print { expected_printer: &'a str },
+    /// Xuất mỗi tài liệu thành một file PDF trong thư mục.
+    Pdf { folder: &'a str },
+}
+
+#[derive(Serialize)]
+struct ExcelRequest<'a> {
+    lang: &'a str,
+    mode: &'a str,
+    target: &'a str,
+    printer_name: &'a str,
+    expected_printer: &'a str,
+    pdf_folder: &'a str,
+    jobs: Vec<ExcelJob<'a>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Printer {
+    pub name: String,
+    pub default: bool,
+    #[serde(rename = "virtual")]
+    pub is_virtual: bool,
+}
+
+fn powershell() -> Result<Command, String> {
+    let root = std::env::var_os("SystemRoot")
+        .ok_or(tr!("Không tìm thấy SystemRoot", "SystemRoot not found"))?;
+    let executable = Path::new(&root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let mut command = Command::new(executable);
+    command
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+        ])
+        .creation_flags(0x08000000);
+    Ok(command)
+}
+
+pub fn list_printers() -> Result<Vec<Printer>, String> {
+    const SCRIPT: &str = "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+        ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Printer | Sort-Object Name | ForEach-Object { \
+        [pscustomobject]@{ name = [string]$_.Name; default = [bool]$_.Default; \
+        virtual = ([string]$_.PortName -eq 'PORTPROMPT:' -or [string]$_.PortName -like 'SHRFAX*' -or [string]$_.Name -match 'OneNote') } })";
+    let output = powershell()?
+        .args(["-Command", SCRIPT])
+        .output()
+        .map_err(|e| {
+            tr!(
+                "Không đọc được danh sách máy in: {e}",
+                "Could not read the printer list: {e}"
+            )
+        })?;
+    if !output.status.success() {
+        return Err(tr!(
+            "Không đọc được danh sách máy in: {}",
+            "Could not read the printer list: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| {
+        tr!(
+            "Danh sách máy in không hợp lệ: {e}",
+            "Invalid printer list: {e}"
+        )
+    })
+}
+
+pub fn execute(plan: &Plan, target: &Target, mode: Mode) -> Result<ExcelResult, String> {
+    let temp = tempfile::Builder::new()
+        .prefix("dhr-print-")
+        .tempdir()
+        .map_err(|e| {
+            tr!(
+                "Không tạo được thư mục tạm: {e}",
+                "Could not create a temporary folder: {e}"
+            )
+        })?;
+    let path = temp.path().display().to_string();
+    let result = execute_in_dir(plan, target, mode, temp.path());
+    match (result, temp.close()) {
+        (result, Ok(())) => result,
+        (Ok(mut result), Err(error)) => {
+            result.ok = false;
+            result.error = tr!(
+                "{} Không xóa được bản sao tạm {path}: {error}",
+                "{} Could not delete temporary copies in {path}: {error}",
+                result.error
+            )
+            .trim()
+            .to_string();
+            Ok(result)
+        }
+        (Err(error), Err(cleanup)) => Err(tr!(
+            "{error}. Không xóa được bản sao tạm {path}: {cleanup}",
+            "{error}. Could not delete temporary copies in {path}: {cleanup}"
+        )),
+    }
+}
+
+pub(crate) fn execute_in_dir(
+    plan: &Plan,
+    target: &Target,
+    mode: Mode,
+    directory: &Path,
+) -> Result<ExcelResult, String> {
+    let (mode, expected_printer, pdf_folder) = match mode {
+        Mode::Validate => ("validate", "", ""),
+        Mode::Print { expected_printer } => ("print", expected_printer, ""),
+        Mode::Pdf { folder } => ("pdf", "", folder),
+    };
+    let (target, printer_name) = match target {
+        Target::Printer { name } => ("printer", name.as_str()),
+        Target::Pdf => ("pdf", ""),
+    };
+    if mode != "validate" && (mode == "pdf") != (target == "pdf") {
+        return Err(tr!(
+            "Đích in không khớp với bản xem trước",
+            "The print destination does not match the preview"
+        ));
+    }
+    let mut jobs = Vec::new();
+    for (index, job) in plan.jobs.iter().enumerate() {
+        let destination = directory.join(format!("{index}.xlsx"));
+        std::fs::copy(&job.template, &destination).map_err(|e| {
+            tr!(
+                "{}: không sao chép được template: {e}",
+                "{}: could not copy the template: {e}",
+                job.document
+            )
+        })?;
+        if file_hash(&destination)? != job.template_hash {
+            return Err(tr!(
+                "{}: template đã thay đổi sau khi xem trước; hãy xem trước lại",
+                "{}: the template changed after the preview; preview again",
+                job.document
+            ));
+        }
+        check_workbook(&destination).map_err(|e| format!("{}: {e}", job.document))?;
+        jobs.push(ExcelJob {
+            job,
+            copy: destination
+                .to_str()
+                .ok_or(tr!("Đường dẫn tạm không hợp lệ", "Invalid temporary path"))?
+                .into(),
+        });
+    }
+    let script_path = directory.join("excel.ps1");
+    // PowerShell 5.1 requires a BOM to read non-ASCII script text as UTF-8.
+    let mut script = std::fs::File::create(&script_path).map_err(|e| {
+        tr!(
+            "Không tạo được script Excel: {e}",
+            "Could not create the Excel script: {e}"
+        )
+    })?;
+    script
+        .write_all(b"\xef\xbb\xbf")
+        .and_then(|_| script.write_all(include_bytes!("excel.ps1")))
+        .map_err(|e| {
+            tr!(
+                "Không ghi được script Excel: {e}",
+                "Could not write the Excel script: {e}"
+            )
+        })?;
+    drop(script);
+    let mut child = powershell()?
+        .arg("-File")
+        .arg(&script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            tr!(
+                "Không khởi động được Excel automation: {e}",
+                "Could not start Excel automation: {e}"
+            )
+        })?;
+    let request = ExcelRequest {
+        lang: crate::i18n::code(),
+        mode,
+        target,
+        printer_name,
+        expected_printer,
+        pdf_folder,
+        jobs,
+    };
+    let bytes = serde_json::to_vec(&request).map_err(|e| {
+        tr!(
+            "Không tạo được yêu cầu Excel: {e}",
+            "Could not build the Excel request: {e}"
+        )
+    })?;
+    let mut stdin = child.stdin.take().ok_or(tr!(
+        "Không mở được kênh Excel",
+        "Could not open the Excel channel"
+    ))?;
+    stdin.write_all(&bytes).map_err(|e| {
+        tr!(
+            "Không gửi được yêu cầu Excel: {e}",
+            "Could not send the Excel request: {e}"
+        )
+    })?;
+    drop(stdin);
+    let output = child.wait_with_output().map_err(|e| {
+        tr!(
+            "Không nhận được kết quả Excel: {e}",
+            "Did not receive the Excel result: {e}"
+        )
+    })?;
+    if !output.status.success() {
+        return Err(tr!(
+            "Excel automation lỗi: {}. Nếu đã gửi lệnh in, kiểm tra hàng đợi trước khi in lại.",
+            "Excel automation failed: {}. If printing had started, check the queue before printing again.",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| tr!("Kết quả Excel không hợp lệ: {e}. Nếu đã gửi lệnh in, kiểm tra hàng đợi trước khi in lại. Chi tiết: {}", "Invalid Excel result: {e}. If printing had started, check the queue before printing again. Details: {}", String::from_utf8_lossy(&output.stderr)))
+}

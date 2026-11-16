@@ -1,0 +1,710 @@
+import { t, setLanguage, language } from "./i18n.js";
+
+const invoke = window.__TAURI__?.core.invoke;
+const $ = (selector) => document.querySelector(selector);
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+})[c]);
+const e = escapeHtml;
+const state = {
+  page: "overview", tab: "sku", revision: 0, settings: { skus: [], families: [] }, persistedSettings: { skus: [], families: [] },
+  batches: [], paste: "", preview: null, printResult: null,
+  sku: 0, doc: 0, version: 0, family: 0, dirty: false, working: false,
+  ready: false, loading: true, loadError: "",
+  templateSheets: {}, printers: null, printersError: "", target: "printer:", skipRevisionHistory: true,
+};
+try { state.target = localStorage.getItem("dhr-target") || "printer:"; } catch (error) { console.error("Không đọc được đích in:", error); }
+try { state.skipRevisionHistory = localStorage.getItem("dhr-skip-revision-history") !== "false"; } catch (error) { console.error("Không đọc được tuỳ chọn Revision History:", error); }
+try { setLanguage(localStorage.getItem("dhr-lang") || "vi"); } catch (error) { console.error("Không đọc được ngôn ngữ:", error); }
+// Tên nguồn giữ dạng tiếng Anh ở cả hai ngôn ngữ.
+const sourceKinds = [
+  ["text", "Text"], ["number", "Number"], ["batch", "Batch"], ["sub_batch", "Sub-Batch"], ["sub_batch_text", "Sub-Batch (text)"],
+  ["mixing_batch", "Mixing Batch"], ["batch_quantity", "Batch Quantity"], ["sub_batch_quantity", "Sub-Batch Quantity"],
+  ["issue_date", "Issue Date"], ["manufacturing_date", "Manufacturing Date"], ["expiry_date", "Expiry Date"], ["formula", "Formulas"],
+];
+const isSublotKind = (kind) => ["sub_batch", "sub_batch_text", "sub_batch_quantity"].includes(kind);
+const hasValue = (kind) => kind === "text" || kind === "number" || kind === "formula";
+let toastTimer;
+
+function toast(message, error = false) {
+  const node = $("#toast");
+  node.textContent = String(message);
+  node.classList.toggle("error", error);
+  node.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { node.hidden = true; }, error ? 10000 : 4000);
+}
+
+function dialog(title, description, fields, action) {
+  const node = $("#dialog");
+  $("#dialog-title").textContent = title;
+  $("#dialog-description").textContent = description;
+  $("#dialog-error").textContent = "";
+  const container = $("#dialog-fields");
+  container.replaceChildren();
+  for (const field of fields) {
+    if (field.type === "heading") {
+      const heading = document.createElement("strong");
+      heading.className = "dialog-heading";
+      heading.textContent = field.label;
+      container.append(heading);
+      continue;
+    }
+    const label = document.createElement("label");
+    if (field.type === "checkbox") {
+      label.className = "check";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.name = field.name;
+      input.checked = Boolean(field.checked);
+      label.append(input, ` ${field.label}`);
+      container.append(label);
+      continue;
+    }
+    label.className = "field";
+    label.textContent = field.label;
+    let input;
+    if (field.options) {
+      input = document.createElement("select");
+      for (const [value, text] of field.options) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        option.selected = value === field.value;
+        input.append(option);
+      }
+    } else {
+      input = document.createElement("input");
+      input.value = field.value || "";
+      input.placeholder = field.placeholder || "";
+    }
+    input.name = field.name;
+    input.required = field.required !== false;
+    label.append(input);
+    container.append(label);
+  }
+  $("#dialog-form").onsubmit = async (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+    const buttons = event.currentTarget.querySelectorAll("button");
+    buttons.forEach((button) => { button.disabled = true; });
+    try {
+      await action(data);
+      node.close();
+      render();
+    } catch (error) {
+      $("#dialog-error").textContent = String(error);
+    } finally {
+      buttons.forEach((button) => { button.disabled = false; });
+      render();
+    }
+  };
+  node.showModal();
+  container.querySelector("input, select")?.focus();
+}
+$("#dialog-cancel").addEventListener("click", () => $("#dialog").close());
+
+function markDirty() {
+  state.dirty = true;
+  state.preview = null;
+  state.printResult = null;
+  const badge = $("#dirty-badge");
+  if (badge) badge.textContent = t("admin.unsaved");
+}
+
+function navigate(page) {
+  state.page = page;
+  render();
+  $("#content").focus({ preventScroll: true });
+  window.scrollTo(0, 0);
+}
+
+function heading(kicker, title, description, actions = "") {
+  return `<div class="page-head"><div><div class="eyebrow">${e(kicker)}</div><h1>${e(title)}</h1><p>${e(description)}</p></div><div class="actions">${actions}</div></div>`;
+}
+function button(label, action, style = "secondary", extra = "") {
+  return `<button type="button" class="button ${style}" data-action="${e(action)}" ${extra}>${e(label)}</button>`;
+}
+function empty(title, detail, icon = "▤") {
+  return `<div class="empty"><div class="empty-icon">${e(icon)}</div><strong>${e(title)}</strong><p>${e(detail)}</p></div>`;
+}
+function table(headers, rows, emptyText) {
+  if (!rows.length) return empty(emptyText, t("common.emptyDetail"));
+  return `<div class="table-wrap"><table><thead><tr>${headers.map((h) => `<th>${e(h)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+}
+function metric(label, number, detail, icon) {
+  return `<div class="card"><div class="metric-label">${e(label)}<span class="metric-icon">${e(icon)}</span></div><div class="metric-value">${e(number)}</div><div class="metric-caption">${e(detail)}</div></div>`;
+}
+function selectedSku() { return state.settings.skus[state.sku]; }
+function selectedDoc() { return selectedSku()?.documents[state.doc]; }
+function selectedVersion() { return selectedDoc()?.versions[state.version]; }
+function selectedFamily() { return state.settings.families[state.family]; }
+const isRevisionHistory = (name) => /^\s*revision history/i.test(name);
+function visibleSheets(sheets) {
+  return state.skipRevisionHistory ? sheets.filter((name) => !isRevisionHistory(name)) : sheets;
+}
+function templateSheets(version) {
+  const entry = version?.template ? state.templateSheets[version.template] : null;
+  return Array.isArray(entry) ? visibleSheets(entry) : null;
+}
+function loadTemplateSheets(path) {
+  if (!path || path in state.templateSheets) return;
+  state.templateSheets[path] = "loading";
+  invoke("template_sheets", { path })
+    .then((sheets) => { state.templateSheets[path] = sheets; })
+    .catch((error) => { state.templateSheets[path] = { error: String(error) }; })
+    .finally(() => { if (state.page === "admin") render(); });
+}
+function sheetControl(sheets, attrs, value, label) {
+  if (!sheets) return `<input ${attrs} value="${e(value)}" aria-label="${e(label)}">`;
+  const missing = value && !sheets.includes(value);
+  return `<select ${attrs} aria-label="${e(label)}" class="${missing ? "invalid" : ""}"><option value="">${e(t("sheet.choose"))}</option>${missing ? `<option value="${e(value)}" selected>${e(t("sheet.missing", { name: value }))}</option>` : ""}${sheets.map((name) => `<option value="${e(name)}" ${name === value ? "selected" : ""}>${e(name)}</option>`).join("")}</select>`;
+}
+// Sao chép ánh xạ của sheet nguồn sang các sheet đích (thay thế ánh xạ cũ của sheet đích).
+// Nguồn sub-batch nhận thứ tự sub-batch của sheet đích trong "Worksheet cần in".
+function copyMappings(v, source, targets, autoAssign) {
+  const warnings = [];
+  const sourceMappings = v.mappings.filter((m) => m.sheet === source);
+  const needsSublot = sourceMappings.some((m) => isSublotKind(m.kind));
+  let assigned = 0;
+  if (autoAssign && needsSublot) {
+    const used = new Set(v.sheets.map((s) => s.sublot_index).filter((i) => i !== null));
+    for (const sheet of v.sheets) {
+      if (sheet.sublot_index !== null || !(sheet.name === source || targets.includes(sheet.name))) continue;
+      let index = 0;
+      while (used.has(index)) index++;
+      sheet.sublot_index = index; used.add(index); assigned++;
+    }
+    const highest = Math.max(...v.sheets.map((s) => (s.sublot_index ?? -1) + 1));
+    if (v.max_sublots === null || v.max_sublots < highest) v.max_sublots = highest;
+  }
+  const sublotOf = (name) => v.sheets.find((s) => s.name === name)?.sublot_index ?? null;
+  const ordered = v.sheets.map((s) => s.name).filter((name) => targets.includes(name));
+  const copies = [];
+  for (const target of ordered) {
+    const index = sublotOf(target);
+    if (needsSublot && index === null) warnings.push(t("copy.warnUnassigned", { name: target }));
+    for (const m of sourceMappings) {
+      copies.push({ ...m, sheet: target, sublot_index: isSublotKind(m.kind) ? (index ?? m.sublot_index) : null });
+    }
+  }
+  if (needsSublot && sublotOf(source) !== null) {
+    for (const m of sourceMappings) if (isSublotKind(m.kind)) m.sublot_index = sublotOf(source);
+  }
+  const kept = v.mappings.filter((m) => !targets.includes(m.sheet));
+  const insertAt = kept.reduce((last, m, i) => (m.sheet === source ? i + 1 : last), kept.length);
+  v.mappings = [...kept.slice(0, insertAt), ...copies, ...kept.slice(insertAt)];
+  return { copied: copies.length, sheets: ordered.length, assigned, warnings };
+}
+function templateStatus(version) {
+  const entry = version.template ? state.templateSheets[version.template] : null;
+  if (entry === "loading") return t("version.sheetsLoading");
+  if (Array.isArray(entry)) {
+    const shown = visibleSheets(entry);
+    return t("version.sheetsList", { count: shown.length, names: shown.join(", ") }) + (shown.length < entry.length ? t("version.sheetsSkipped") : "");
+  }
+  if (entry?.error) return t("version.sheetsError", { error: entry.error });
+  return "";
+}
+function selectOptions(items, current, placeholder = null) {
+  const first = placeholder === null ? "" : `<option value="">${e(placeholder)}</option>`;
+  return first + items.map(([value, label]) => `<option value="${e(value)}" ${value === current ? "selected" : ""}>${e(label)}</option>`).join("");
+}
+function field(label, scope, fieldName, value, options = {}) {
+  const attrs = `data-scope="${e(scope)}" data-field="${e(fieldName)}"`;
+  const control = options.options
+    ? `<select ${attrs}>${selectOptions(options.options, value, options.placeholder ?? null)}</select>`
+    : options.textarea
+      ? `<textarea ${attrs} rows="${options.rows || 3}" placeholder="${e(options.placeholder || "")}">${e(value)}</textarea>`
+      : `<input ${attrs} type="${e(options.type || "text")}" value="${e(value)}" placeholder="${e(options.placeholder || "")}" ${options.min !== undefined ? `min="${options.min}"` : ""} ${options.readonly ? "readonly" : ""}>`;
+  return `<label class="field ${options.wide ? "wide" : ""}">${e(label)}${control}</label>`;
+}
+
+function targetValue() {
+  return state.target === "pdf" ? { kind: "pdf" } : { kind: "printer", name: state.target.slice("printer:".length) };
+}
+function loadPrinters(force = false) {
+  if (!invoke || (state.printers === "loading") || (state.printers && !force)) return;
+  state.printers = "loading"; state.printersError = "";
+  invoke("list_printers")
+    .then((printers) => { state.printers = printers; })
+    .catch((error) => { state.printers = []; state.printersError = String(error); })
+    .finally(() => { if (state.page === "queue") render(); });
+}
+function targetCard() {
+  loadPrinters();
+  const printers = Array.isArray(state.printers) ? state.printers : [];
+  const fallback = printers.find((p) => p.default);
+  const options = [["printer:", `${t("queue.defaultPrinter")}${fallback ? ` (${fallback.name})` : ""}`]]
+    .concat(printers.map((p) => [`printer:${p.name}`, `${p.name}${p.default ? t("queue.isDefault") : ""}${p.virtual ? t("queue.isVirtual") : ""}`]))
+    .concat([["pdf", t("queue.pdf")]]);
+  if (!options.some(([value]) => value === state.target)) options.splice(1, 0, [state.target, t("queue.notFound", { name: state.target.slice("printer:".length) })]);
+  const note = state.target === "pdf" ? `<div class="banner info">${e(t("queue.pdfNote"))}</div>` : "";
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t("queue.targetTitle"))}</h2><p>${e(t("queue.targetText"))}</p></div>${button(state.printers === "loading" ? t("queue.loading") : t("queue.refresh"), "reload-printers", "secondary small", state.printers === "loading" ? "disabled" : "")}</div>
+    <label class="field">${e(t("queue.sendTo"))}<select data-scope="selection" data-field="target">${selectOptions(options, state.target)}</select></label>
+    ${state.printersError ? `<div class="banner error">${e(state.printersError)}</div>` : ""}${note}</div>`;
+}
+
+function overview() {
+  const docs = state.settings.skus.reduce((sum, sku) => sum + sku.documents.length, 0);
+  const pending = state.settings.skus.reduce((sum, sku) => sum + sku.documents.filter((doc) => !doc.active_version).length, 0);
+  const step = (n) => `<div class="step"><div class="step-number">${e(t(`overview.step${n}`))}</div><h3>${e(t(`overview.step${n}Title`))}</h3><p>${e(t(`overview.step${n}Text`))}</p></div>`;
+  return `${heading(t("overview.kicker"), t("page.overview"), t("overview.description"))}
+    <div class="stack">
+      <div class="card hero"><div class="eyebrow">DHR AUTO PRINT</div><h2>${e(t("overview.heroTitle"))}</h2><p>${e(t("overview.heroText"))}</p>${button(t("overview.start"), "go-input", "secondary")}</div>
+      <div class="grid metrics">
+        ${metric(t("overview.skus"), state.settings.skus.length, t("overview.skusDetail"), "◫")}
+        ${metric(t("overview.docs"), docs, t("overview.docsDetail"), "▤")}
+        ${metric(t("overview.batches"), state.batches.length, t("overview.batchesDetail"), "▦")}
+        ${metric(t("overview.pending"), pending, t("overview.pendingDetail"), "◷")}
+      </div>
+      <div class="card"><div class="card-heading"><div><h2>${e(t("overview.stepsTitle"))}</h2><p>${e(t("overview.stepsText"))}</p></div></div>
+        <div class="steps">${step(1)}${step(2)}${step(3)}</div>
+      </div>
+      ${state.settings.skus.length === 0 ? `<div class="banner">${e(t("overview.noConfig"))}</div>` : ""}
+    </div>`;
+}
+
+function inputPage() {
+  const rows = state.batches.map((batch) => `<tr><td><strong>${e(batch.number)}</strong></td><td>${e(batch.sku)}</td><td>${batch.rows.length}</td><td>${e(batch.rows[0]?.["Planned Date"]?.text || "—")}</td><td><span class="pill">${e(t("input.imported"))}</span></td></tr>`);
+  return `${heading(t("input.kicker"), t("page.input"), t("input.description"), button(t("input.next"), "go-queue", "primary", state.batches.length ? "" : "disabled"))}
+    <div class="stack">
+      <div class="grid cols-2">
+        <div class="card"><div class="card-heading"><div><h2>${e(t("input.fileTitle"))}</h2><p>${e(t("input.fileText"))}</p></div><span class="metric-icon">⇩</span></div><p class="help">${e(t("input.fileHelp"))}</p><div class="actions">${button(t("input.chooseFile"), "import-file", "primary")}</div></div>
+        <div class="card"><div class="card-heading"><div><h2>${e(t("input.pasteTitle"))}</h2><p>${e(t("input.pasteText"))}</p></div><span class="metric-icon">▦</span></div><textarea id="paste-input" rows="4" placeholder="${e(t("input.pastePlaceholder"))}">${e(state.paste)}</textarea><div class="actions">${button(t("input.readPaste"), "import-paste")}</div></div>
+      </div>
+      <div class="card"><div class="card-heading"><div><h2>${e(t("input.batchesTitle"))}</h2><p>${e(t("input.batchesText"))}</p></div><span id="batch-count" class="pill muted">${e(t("input.batchCount", { count: state.batches.length }))}</span></div>
+        <div id="batch-list">${table(["Batch Number", "SKU", "Sub-batch", "Planned Date", t("input.status")], rows, t("input.noData"))}</div>
+      </div>
+    </div>`;
+}
+
+function queuePage() {
+  const jobs = state.preview?.plan.jobs || [];
+  const jobRows = jobs.map((job) => `<tr><td><strong>${e(job.batch)}</strong><small>${e(job.sku)}</small></td><td><strong class="code">${e(job.document)}</strong><small>${e(job.name)}</small></td><td>${e(job.version)}</td><td>${e(job.sheets.join(", "))}</td><td><span class="pill">${e(t("queue.checkedPill"))}</span></td></tr>`);
+  const details = jobs.map((job) => `<details class="job-detail"><summary><strong>${e(job.document)}</strong><span>${e(job.batch)} · ${e(job.name)}</span><span class="detail-arrow">${e(t("queue.viewData"))}</span></summary>${table(["Worksheet", t("queue.cell"), t("queue.value"), t("queue.type")], (job.writes || []).map((w) => `<tr><td>${e(w.sheet)}</td><td class="code">${e(w.cell)}</td><td>${e(w.kind === "clear" ? t("queue.blank") : w.value)}</td><td>${e(w.kind)}</td></tr>`), t("queue.noCells"))}</details>`).join("");
+  let result = "";
+  if (state.printResult?.pdf) {
+    const r = state.printResult;
+    result = `<div class="banner ${r.ok ? "info" : "error"}"><strong>${e(r.ok ? t("queue.pdfOk", { count: r.sent.length }) : t("queue.pdfFailed"))}</strong><br>${e(t("queue.folder"))} <span class="code">${e(r.folder)}</span>${r.error ? `<br>${e(r.error)}` : ""}${r.current && !r.ok ? `<br>${e(t("queue.processing"))} ${e(r.current)}` : ""}${r.sent.length ? `<br>${r.sent.map((file) => e(file)).join("<br>")}` : ""}</div>`;
+  } else if (state.printResult) {
+    const r = state.printResult;
+    result = `<div class="banner ${r.ok ? "info" : "error"}"><strong>${e(r.ok ? t("queue.printOk") : t("queue.printFailed"))}</strong><br>${e(r.error || t("queue.printNote"))}${r.current ? `<br>${e(t("queue.processing"))} ${e(r.current)}` : ""}<br>${e(t("queue.sent"))} ${r.sent.length ? e(r.sent.join("; ")) : e(t("queue.noneSent"))}${!r.ok && r.phase === "print" ? `<br>${e(t("queue.checkQueue"))}` : ""}</div>`;
+  }
+  const preview = state.preview;
+  const previewBody = preview ? `<div id="preview-result">
+      <div class="banner info">${preview.target.kind === "pdf" ? t("queue.targetPdf") : t("queue.targetPrinter", { name: e(preview.printer) })}</div>
+      ${preview.printer_warning ? `<div class="banner">${e(preview.printer_warning)}</div>` : ""}${(preview.plan.warnings || []).map((warning) => `<div class="banner">${e(warning)}</div>`).join("")}
+      <div class="section-title"><h3>${e(t("queue.checkedCount", { count: jobs.length }))}</h3><span class="pill">${e(t("queue.checkedByExcel"))}</span></div>
+      ${table(["Batch", t("queue.document"), "Version", "Worksheet", t("input.status")], jobRows, t("queue.noDocuments"))}
+      <div class="section-title"><div><h3>${e(t("queue.detailTitle"))}</h3><p class="help">${e(t("queue.detailText"))}</p></div></div>${details}
+      <div class="section-title">${preview.target.kind === "pdf"
+        ? `<p class="help">${e(t("queue.pdfHelp"))}</p>${button(t("queue.exportPdf"), "export-pdf", "primary", state.working ? "disabled" : "")}`
+        : `<p class="help">${e(t("queue.printHelp"))}</p>${button(t("queue.print"), "print", "primary", state.working || !preview.printer_supported ? "disabled" : "")}`}</div></div>`
+    : empty(t("queue.noPreview"), t("queue.noPreviewText"), "◷");
+  return `${heading(t("queue.kicker"), t("page.queue"), t("queue.description"))}
+    <div class="stack">
+      ${!state.batches.length ? `<div class="banner">${e(t("queue.noData"))}</div>` : ""}
+      ${state.dirty ? `<div class="banner">${e(t("queue.dirty"))}</div>` : ""}
+      ${result}
+      ${targetCard()}
+      <div class="card"><div class="card-heading"><div><h2>${e(t("queue.checkTitle"))}</h2><p>${e(t("queue.checkText"))}</p></div>${button(state.working ? t("queue.checking") : t("queue.check"), "preview", "primary", !state.batches.length || state.dirty || state.working ? "disabled" : "")}</div>
+        ${previewBody}
+      </div>
+    </div>`;
+}
+
+function skuList() {
+  const items = state.settings.skus.map((sku, index) => `<button type="button" data-action="select-sku" data-index="${index}" class="${index === state.sku ? "active" : ""}"><strong>${e(sku.code)}</strong><small>${e(sku.family || t("sku.noFamily"))} · ${e(t("sku.docCount", { count: sku.documents.length }))}</small></button>`).join("");
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t("sku.listTitle"))}</h2><p>${e(t("sku.count", { count: state.settings.skus.length }))}</p></div>${button("+", "add-sku", "secondary small")}</div><div class="item-list">${items || `<p class="help">${e(t("sku.none"))}</p>`}</div></div>`;
+}
+
+function mappingRow(m, index, sheets) {
+  const placeholder = m.kind === "formula" ? "=…" : m.kind === "text" ? t("map.placeholderText") : m.kind === "number" ? t("map.placeholderNumber") : "—";
+  return `<tr>
+    <td>${sheetControl(sheets, `data-scope="mapping" data-index="${index}" data-field="sheet"`, m.sheet, "Worksheet")}</td>
+    <td><input class="short" data-scope="mapping" data-index="${index}" data-field="cell" value="${e(m.cell)}" aria-label="${e(t("map.cell"))}"></td>
+    <td><select data-scope="mapping" data-index="${index}" data-field="kind" aria-label="${e(t("map.source"))}">${selectOptions(sourceKinds, m.kind)}</select></td>
+    <td><input data-scope="mapping" data-index="${index}" data-field="argument" value="${e(m.argument)}" placeholder="${e(placeholder)}" aria-label="${e(t("map.value"))}" ${hasValue(m.kind) ? "" : "disabled"}></td>
+    <td><input class="short" type="number" min="1" data-scope="mapping" data-index="${index}" data-field="sublot_index" value="${m.sublot_index === null ? "" : m.sublot_index + 1}" placeholder="—" aria-label="${e(t("map.sublotOrder"))}" ${isSublotKind(m.kind) ? "" : "disabled"}></td>
+    <td>${button(t("common.delete"), "remove-mapping", "danger small", `data-index="${index}"`)}</td></tr>`;
+}
+
+function skuDetails() {
+  const sku = selectedSku();
+  if (!sku) return `<div class="card">${empty(t("sku.noneSelected"), t("sku.noneSelectedText"), "◫")}</div>`;
+  const doc = selectedDoc();
+  const v = selectedVersion();
+  const savedDocument = state.persistedSettings.skus.find((item) => item.code === sku.code)?.documents.find((item) => item.number === doc?.number);
+  const versionLocked = Boolean(v?.version && savedDocument?.versions.some((item) => item.version === v.version));
+  const docRows = sku.documents.map((item, index) => `<tr><td><strong class="code">${e(item.number)}</strong><small>${e(item.name)}</small></td><td>${item.active_version ? `<span class="pill">${e(item.active_version)}</span>` : `<span class="pill warn">${e(t("sku.notChosen"))}</span>`}</td><td>${item.versions.length}</td><td>${button(index === state.doc ? t("sku.selected") : t("sku.configure"), "select-doc", "secondary small", `data-index="${index}"`)}</td></tr>`);
+  const versionOptions = doc ? doc.versions.map((item, index) => [String(index), item.version || t("doc.noVersionName")]) : [];
+  if (v?.template) loadTemplateSheets(v.template);
+  const sheets = templateSheets(v);
+  const sheetRows = v?.sheets.map((sheet, index) => `<tr><td>${sheetControl(sheets, `data-scope="sheet" data-index="${index}" data-field="name"`, sheet.name, t("sheets.name"))}</td><td><input class="short" type="number" min="1" data-scope="sheet" data-index="${index}" data-field="sublot_index" value="${sheet.sublot_index === null ? "" : sheet.sublot_index + 1}" placeholder="—" aria-label="${e(t("map.sublotOrder"))}"></td><td>${button(t("common.delete"), "remove-sheet", "danger small", `data-index="${index}"`)}</td></tr>`) || [];
+  const mapRows = v?.mappings.map((m, index) => mappingRow(m, index, sheets)) || [];
+  const canCopy = v && v.mappings.some((m) => m.sheet) && v.sheets.filter((s) => s.name).length >= 2;
+  return `<div class="stack"><div class="card"><div class="card-heading"><div><h2>${e(sku.code)}</h2><p>${e(t("sku.detailText"))}</p></div>${button(t("sku.delete"), "delete-sku", "danger small")}</div>
+    <div class="form-grid two">${field(t("sku.code"), "sku", "code", sku.code)}${field("Family", "sku", "family", sku.family, { options: state.settings.families.map((f) => [f.name, f.name]), placeholder: t("sku.chooseFamily") })}</div>
+    <div class="section-title"><h3>${e(t("sku.docsTitle"))}</h3>${button(t("sku.addDoc"), "add-doc", "secondary small")}</div>${table(["Document number", t("sku.activeVersion"), t("sku.versions"), ""], docRows, t("sku.noDocs"))}</div>
+    ${doc ? `<div class="card"><div class="card-heading"><div><h2>${e(t("doc.title", { number: doc.number }))}</h2><p>${e(t("doc.text"))}</p></div>${button(t("doc.delete"), "delete-doc", "danger small")}</div>
+      <div class="form-grid two">${field("Document number", "doc", "number", doc.number)}${field(t("doc.name"), "doc", "name", doc.name)}</div>
+      <div class="section-title"><div><h3>${e(t("doc.versionsTitle"))}</h3><p class="help">${e(t("doc.versionsHelp"))}</p></div><div class="actions">${v && v.version && v.version !== doc.active_version ? button(t("doc.deleteVersion"), "delete-version", "danger small") : ""}${button(t("doc.addVersion"), "add-version", "secondary small")}</div></div>
+      ${doc.versions.length ? `<div class="form-grid two"><label class="field">${e(t("doc.editing"))}<select data-scope="selection" data-field="version">${selectOptions(versionOptions, String(state.version))}</select></label>${field(t("sku.activeVersion"), "doc", "active_version", doc.active_version, { options: doc.versions.filter((x) => x.version).map((x) => [x.version, x.version]), placeholder: t("sku.notChosen") })}</div>` : `<div class="banner">${e(t("doc.noVersions"))}</div>`}
+      ${v ? `<hr class="divider"><div class="form-grid">
+        ${field(t("version.name"), "version", "version", v.version, { placeholder: t("version.namePlaceholder"), readonly: versionLocked })}
+        ${field(t("version.sublots"), "version", "max_sublots", v.max_sublots ?? "", { type: "number", min: 1, placeholder: t("version.sublotsPlaceholder") })}
+        <label class="field">${e(t("version.template"))}<button type="button" class="button secondary" data-action="pick-template">${e(t("version.pickTemplate"))}</button></label>
+        <div class="wide help"><div class="code">${e(v.template || t("version.noTemplate"))}</div>${v.template ? `<div class="template-sheets"><span>${e(templateStatus(v))}</span>${button(t("version.reloadSheets"), "reload-sheets", "secondary small")}<label class="check"><input type="checkbox" data-scope="selection" data-field="skip-revision-history" ${state.skipRevisionHistory ? "checked" : ""}> ${e(t("version.skipRevision"))}</label></div>` : ""}</div>
+        <label class="check wide"><input type="checkbox" data-scope="version" data-field="check_version" ${v.check_version ? "checked" : ""}> ${e(t("version.checkVersion"))}</label>
+        <label class="field">${e(t("version.checkSheet"))}${sheetControl(sheets, 'data-scope="version" data-field="version_sheet"', v.version_sheet, t("version.checkSheet"))}</label>
+        ${field(t("version.checkCell"), "version", "version_cell", v.version_cell, { placeholder: t("version.checkCellPlaceholder") })}
+      </div>
+      <div class="section-title"><div><h3>${e(t("sheets.title"))}</h3><p class="help">${e(sheets ? t("sheets.helpPick") : t("sheets.helpNoTemplate"))} ${e(t("sheets.help"))}</p></div><div class="actions">${sheets ? button(t("sheets.addAll"), "add-all-sheets", "secondary small") : ""}</div></div>
+      ${table([t("sheets.name"), t("sheets.sublot"), ""], sheetRows, t("sheets.none"))}
+      <div class="table-footer-actions">${button(t("sheets.add"), "add-sheet", "secondary small")}</div>
+      <div class="section-title"><div><h3>${e(t("map.title"))}</h3><p class="help">${e(t("map.help"))}</p></div><div class="actions">${button(t("map.copy"), "copy-mappings", "secondary small", canCopy ? "" : "disabled")}</div></div>
+      ${table(["Worksheet", t("map.cell"), t("map.source"), t("map.value"), t("map.sublot"), ""], mapRows, t("map.none"))}
+      <div class="table-footer-actions">${button(t("map.add"), "add-mapping", "secondary small")}</div>
+      <p class="help">${e(t("map.footer"))}</p>` : ""}
+    </div>` : ""}</div>`;
+}
+
+function familyPage() {
+  const family = selectedFamily();
+  const items = state.settings.families.map((item, index) => `<button type="button" data-action="select-family" data-index="${index}" class="${index === state.family ? "active" : ""}"><strong>${e(item.name)}</strong><small>${e(item.months === null ? t("family.noExpiry") : t("family.rule", { months: item.months, days: `${item.days >= 0 ? "+" : ""}${item.days}` }))}</small></button>`).join("");
+  return `<div class="admin-layout"><div class="card"><div class="card-heading"><div><h2>${e(t("family.title"))}</h2><p>${e(t("family.text"))}</p></div>${button("+", "add-family", "secondary small")}</div><div class="item-list">${items || `<p class="help">${e(t("family.none"))}</p>`}</div></div>
+    ${family ? `<div class="card"><div class="card-heading"><div><h2>${e(family.name)}</h2><p>${e(t("family.formula"))}</p></div>${button(t("family.delete"), "delete-family", "danger small")}</div>
+      <div class="form-grid">${field(t("family.name"), "family", "name", family.name)}
+      ${field(t("family.months"), "family", "months", family.months ?? "", { type: "number", min: 0, placeholder: t("family.monthsPlaceholder") })}
+      ${field(t("family.days"), "family", "days", family.days, { type: "number" })}
+      ${field(t("family.dateFormat"), "family", "date_format", family.date_format, { options: [["dd/mm/yyyy", "DD/MM/YYYY"], ["mm/dd/yyyy", "MM/DD/YYYY"], ["yyyy-mm-dd", "YYYY-MM-DD"]] })}
+      ${field(t("family.excluded"), "family", "excluded_dates", family.excluded_dates.join("\n"), { textarea: true, rows: 4, wide: true, placeholder: "2028-02-29" })}
+      </div><hr class="divider"><p class="help">${e(t("family.help"))}</p></div>` : `<div class="card">${empty(t("family.noneSelected"), t("family.noneSelectedText"), "◷")}</div>`}</div>`;
+}
+
+function adminPage() {
+  return `${heading(t("admin.kicker"), t("page.admin"), t("admin.description"), `<span id="dirty-badge" class="pill ${state.dirty ? "warn" : "muted"}">${e(state.dirty ? t("admin.unsaved") : t("admin.saved"))}</span>${button(t("admin.save"), "save", "primary", state.working ? "disabled" : "")}`)}
+    <div class="tabs"><button class="${state.tab === "sku" ? "active" : ""}" data-action="tab-sku">${e(t("admin.tabSku"))}</button><button class="${state.tab === "family" ? "active" : ""}" data-action="tab-family">${e(t("admin.tabFamily"))}</button></div>
+    ${state.tab === "sku" ? `<div class="admin-layout">${skuList()}${skuDetails()}</div>` : familyPage()}`;
+}
+
+// Cập nhật các chuỗi tĩnh trong index.html theo ngôn ngữ hiện tại.
+function applyStaticText() {
+  document.documentElement.lang = language();
+  document.querySelectorAll("[data-i18n]").forEach((node) => { node.textContent = t(node.dataset.i18n); });
+  document.querySelectorAll("[data-i18n-label]").forEach((node) => { node.setAttribute("aria-label", t(node.dataset.i18nLabel)); });
+  const langButton = $("#lang-toggle");
+  langButton.textContent = language() === "en" ? "VI" : "EN";
+  langButton.setAttribute("aria-label", t("lang.toggle"));
+  setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+}
+
+function render() {
+  document.querySelectorAll("#nav button").forEach((node) => {
+    const active = node.dataset.page === state.page;
+    node.classList.toggle("active", active);
+    if (active) node.setAttribute("aria-current", "page"); else node.removeAttribute("aria-current");
+  });
+  $("#breadcrumb").textContent = t(`page.${state.page}`);
+  if (!state.ready) {
+    $("#content").innerHTML = `${heading("DHR Auto Print", t("load.title"), t("load.description"))}<div class="card">${state.loading ? `<p class="help">${e(t("load.loading"))}</p>` : `<div class="banner error">${e(state.loadError)}</div><div class="actions">${button(t("load.retry"), "retry-load", "secondary")}</div>`}</div>`;
+    return;
+  }
+  $("#content").innerHTML = ({ overview, input: inputPage, queue: queuePage, admin: adminPage })[state.page]();
+  $("#content").inert = state.working;
+  if (state.focusAfterRender) {
+    const target = document.querySelector(state.focusAfterRender);
+    state.focusAfterRender = null;
+    if (target) {
+      target.scrollIntoView({ block: "center" });
+      target.focus({ preventScroll: true });
+    }
+  }
+}
+
+function resetQueue() { state.preview = null; state.printResult = null; }
+function resetDocSelection() { state.doc = 0; state.version = 0; }
+function indexOf(button) { return Number(button.dataset.index); }
+
+async function action(name, node) {
+  switch (name) {
+    case "retry-load": await loadSettings(); return;
+    case "go-input": navigate("input"); return;
+    case "go-queue": navigate("queue"); return;
+    case "tab-sku": state.tab = "sku"; break;
+    case "tab-family": state.tab = "family"; break;
+    case "select-sku": state.sku = indexOf(node); resetDocSelection(); break;
+    case "select-doc": state.doc = indexOf(node); state.version = 0; break;
+    case "select-family": state.family = indexOf(node); break;
+    case "import-file": {
+      let batches;
+      try { batches = await invoke("import_excel"); }
+      catch (error) { state.batches = []; resetQueue(); throw error; }
+      if (batches) { state.batches = batches; resetQueue(); toast(t("input.done", { count: batches.length })); }
+      break;
+    }
+    case "import-paste":
+      try { state.batches = await invoke("import_paste", { text: state.paste }); }
+      catch (error) { state.batches = []; resetQueue(); throw error; }
+      resetQueue(); toast(t("input.done", { count: state.batches.length })); break;
+    case "preview":
+      state.working = true; render();
+      try {
+        state.preview = await invoke("preview_plan", { batches: state.batches, target: targetValue() });
+        state.printResult = null; toast(t("queue.checked"));
+      } finally { state.working = false; }
+      break;
+    case "print":
+      dialog(t("queue.confirmTitle"), t("queue.confirmText", { count: state.preview.plan.jobs.length, printer: state.preview.printer }), [], async () => {
+        state.working = true; render();
+        try {
+          state.printResult = await invoke("print_preview", { pdfFolder: null });
+          state.preview = null;
+        } catch (error) {
+          state.preview = null;
+          throw `${error}\n${t("queue.printStarted")}`;
+        } finally { state.working = false; }
+      }); return;
+    case "export-pdf": {
+      const folder = await invoke("pick_pdf_folder");
+      if (!folder) return;
+      state.working = true; render();
+      try {
+        const result = await invoke("print_preview", { pdfFolder: folder });
+        state.printResult = { ...result, pdf: true, folder };
+        if (result.ok) toast(t("queue.pdfDone", { count: result.sent.length }));
+      } finally { state.preview = null; state.working = false; }
+      break;
+    }
+    case "reload-printers": loadPrinters(true); break;
+    case "save": {
+      state.working = true; render();
+      try {
+        const saved = await invoke("save_settings", { value: { revision: state.revision, settings: state.settings } });
+        state.settings = saved.settings; state.persistedSettings = structuredClone(saved.settings); state.revision = saved.revision; state.dirty = false;
+        resetQueue(); toast(t("admin.savedToast"));
+      } finally { state.working = false; }
+      break;
+    }
+    case "add-sku":
+      dialog(t("dlg.addSku"), t("dlg.addSkuText"), [{ name: "code", label: t("sku.code") }], ({ code }) => {
+        code = code.trim();
+        if (!code || state.settings.skus.some((s) => s.code === code)) throw t("dlg.skuInvalid");
+        state.settings.skus.push({ code, family: "", documents: [] });
+        state.sku = state.settings.skus.length - 1; resetDocSelection(); markDirty();
+      }); return;
+    case "add-family":
+      dialog(t("dlg.addFamily"), t("dlg.addFamilyText"), [{ name: "name", label: t("family.name") }], ({ name }) => {
+        name = name.trim();
+        if (!name || state.settings.families.some((f) => f.name === name)) throw t("dlg.familyInvalid");
+        state.settings.families.push({ name, months: null, days: 0, excluded_dates: [], date_format: "yyyy-mm-dd" });
+        state.family = state.settings.families.length - 1; markDirty();
+      }); return;
+    case "add-doc":
+      dialog(t("dlg.addDoc"), t("dlg.addDocText"), [{ name: "number", label: "Document number" }, { name: "name", label: t("doc.name"), required: false }], ({ number, name: title }) => {
+        number = number.trim();
+        if (!number || selectedSku().documents.some((d) => d.number === number)) throw t("dlg.docInvalid");
+        selectedSku().documents.push({ number, name: title.trim(), active_version: "", versions: [] });
+        state.doc = selectedSku().documents.length - 1; state.version = 0; markDirty();
+      }); return;
+    case "add-version":
+      dialog(t("dlg.addVersion"), t("dlg.addVersionText"), [{ name: "version", label: t("dlg.newVersion") }], ({ version }) => {
+        version = version.trim();
+        const doc = selectedDoc();
+        if (!version || doc.versions.some((v) => v.version === version)) throw t("dlg.versionInvalid");
+        const next = selectedVersion() ? structuredClone(selectedVersion()) : { template: "", check_version: false, version_sheet: "", version_cell: "", max_sublots: null, sheets: [], mappings: [] };
+        next.version = version; doc.versions.push(next); state.version = doc.versions.length - 1; markDirty();
+      }); return;
+    case "delete-sku":
+      dialog(t("sku.delete"), t("dlg.deleteSkuText", { code: selectedSku().code }), [], () => {
+        state.settings.skus.splice(state.sku, 1); state.sku = Math.max(0, state.sku - 1); resetDocSelection(); markDirty();
+      }); return;
+    case "delete-doc":
+      dialog(t("doc.delete"), t("dlg.deleteDocText", { number: selectedDoc().number }), [], () => {
+        selectedSku().documents.splice(state.doc, 1); state.doc = Math.max(0, state.doc - 1); state.version = 0; markDirty();
+      }); return;
+    case "delete-version":
+      if (selectedVersion().version === selectedDoc().active_version) throw t("dlg.activeVersion");
+      dialog(t("dlg.deleteVersion"), t("dlg.deleteVersionText", { version: selectedVersion().version }), [], () => {
+        selectedDoc().versions.splice(state.version, 1); state.version = Math.max(0, state.version - 1); markDirty();
+      }); return;
+    case "delete-family":
+      if (state.settings.skus.some((s) => s.family === selectedFamily().name)) throw t("dlg.familyInUse");
+      dialog(t("family.delete"), t("dlg.deleteFamilyText", { name: selectedFamily().name }), [], () => {
+        state.settings.families.splice(state.family, 1); state.family = Math.max(0, state.family - 1); markDirty();
+      }); return;
+    case "pick-template": {
+      const picked = await invoke("pick_template");
+      if (picked) {
+        const v = selectedVersion();
+        v.template = picked.path;
+        state.templateSheets[picked.path] = picked.sheets;
+        const shown = visibleSheets(picked.sheets);
+        if (!v.version_sheet && shown.length) v.version_sheet = shown[0];
+        markDirty(); toast(t("version.sheetsRead", { count: shown.length }));
+      }
+      break;
+    }
+    case "reload-sheets": delete state.templateSheets[selectedVersion().template]; loadTemplateSheets(selectedVersion().template); break;
+    case "add-sheet": {
+      const v = selectedVersion();
+      const used = new Set(v.sheets.map((sheet) => sheet.name));
+      v.sheets.push({ name: templateSheets(v)?.find((name) => !used.has(name)) || "", sublot_index: null });
+      state.focusAfterRender = `[data-scope="sheet"][data-index="${v.sheets.length - 1}"][data-field="name"]`;
+      markDirty(); break;
+    }
+    case "add-all-sheets": {
+      const v = selectedVersion();
+      const used = new Set(v.sheets.map((sheet) => sheet.name));
+      const added = (templateSheets(v) || []).filter((name) => !used.has(name));
+      if (!added.length) { toast(t("sheets.allAdded")); break; }
+      v.sheets = v.sheets.filter((sheet) => sheet.name).concat(added.map((name) => ({ name, sublot_index: null })));
+      markDirty(); toast(t("sheets.added", { count: added.length })); break;
+    }
+    case "remove-sheet": selectedVersion().sheets.splice(indexOf(node), 1); markDirty(); break;
+    case "copy-mappings": {
+      const v = selectedVersion();
+      const counts = new Map();
+      for (const m of v.mappings) if (m.sheet) counts.set(m.sheet, (counts.get(m.sheet) || 0) + 1);
+      const sources = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+      const printSheets = v.sheets.filter((s) => s.name);
+      const fields = [
+        { name: "source", label: t("copy.source"), options: sources.map(([name, count]) => [name, t("copy.sourceOption", { name, count })]), value: sources[0]?.[0] },
+        { type: "heading", label: t("copy.targets") },
+        ...printSheets.map((s, i) => ({ type: "checkbox", name: `target:${i}`, checked: true, label: `${s.name} · ${s.sublot_index === null ? t("copy.unassigned") : t("copy.assigned", { n: s.sublot_index + 1 })}` })),
+        { type: "checkbox", name: "auto", checked: true, label: t("copy.auto") },
+      ];
+      dialog(t("copy.title"), t("copy.text"), fields, (data) => {
+        const targets = printSheets.filter((s, i) => data[`target:${i}`] && s.name !== data.source).map((s) => s.name);
+        if (!targets.length) throw t("copy.noTarget");
+        const result = copyMappings(v, data.source, targets, Boolean(data.auto));
+        markDirty();
+        toast(`${t("copy.done", { copied: result.copied, sheets: result.sheets })}${result.assigned ? t("copy.doneAssigned", { count: result.assigned }) : ""}.${result.warnings.length ? t("copy.doneWarnings", { warnings: result.warnings.join("; ") }) : ""}`, result.warnings.length > 0);
+      }); return;
+    }
+    case "add-mapping": {
+      const v = selectedVersion();
+      const last = v.mappings[v.mappings.length - 1];
+      v.mappings.push({ sheet: last?.sheet || templateSheets(v)?.[0] || "", cell: "", kind: "text", argument: "", sublot_index: null, default_value: "" });
+      state.focusAfterRender = `[data-scope="mapping"][data-index="${v.mappings.length - 1}"][data-field="cell"]`;
+      markDirty(); break;
+    }
+    case "remove-mapping": selectedVersion().mappings.splice(indexOf(node), 1); markDirty(); break;
+    default: throw t("common.unsupported", { name });
+  }
+  render();
+}
+
+document.addEventListener("click", async (event) => {
+  if (state.working) return;
+  const nav = event.target.closest("[data-page]");
+  if (nav) { navigate(nav.dataset.page); return; }
+  const node = event.target.closest("[data-action]");
+  if (!node || node.disabled) return;
+  try { await action(node.dataset.action, node); } catch (error) { toast(error, true); render(); }
+});
+
+document.addEventListener("input", (event) => {
+  const node = event.target;
+  if (node.id === "paste-input") {
+    state.paste = node.value;
+    if (state.batches.length) {
+      state.batches = []; resetQueue();
+      $("#batch-count").textContent = t("input.batchCount", { count: 0 });
+      $("#batch-list").innerHTML = empty(t("input.changed"), t("input.changedText"));
+      const next = document.querySelector('[data-action="go-queue"]');
+      if (next) next.disabled = true;
+    }
+    return;
+  }
+  const { scope, field: key, index } = node.dataset;
+  if (!scope || scope === "selection") return;
+  const target = ({ sku: selectedSku(), doc: selectedDoc(), version: selectedVersion(), family: selectedFamily(), sheet: selectedVersion()?.sheets[Number(index)], mapping: selectedVersion()?.mappings[Number(index)] })[scope];
+  if (!target) return;
+  let value = node.type === "checkbox" ? node.checked : node.value;
+  if (key === "excluded_dates") value = value.split(/\r?\n/).map((d) => d.trim()).filter(Boolean);
+  if (["months", "max_sublots"].includes(key)) value = value === "" ? null : Number(value);
+  if (key === "days") value = value === "" ? null : Number(value);
+  if (key === "sublot_index") value = value === "" ? null : Number(value) - 1;
+  if (scope === "family" && key === "name") {
+    const old = target.name;
+    for (const sku of state.settings.skus) if (sku.family === old) sku.family = value;
+  }
+  if (scope === "version" && key === "version" && selectedDoc().active_version === target.version) selectedDoc().active_version = value;
+  target[key] = value;
+  markDirty();
+});
+document.addEventListener("change", (event) => {
+  const node = event.target;
+  if (node.dataset.scope === "selection" && node.dataset.field === "version") { state.version = Number(node.value); render(); }
+  else if (node.dataset.scope === "selection" && node.dataset.field === "skip-revision-history") {
+    state.skipRevisionHistory = node.checked;
+    try { localStorage.setItem("dhr-skip-revision-history", String(node.checked)); } catch (error) { console.error("Không lưu được tuỳ chọn Revision History:", error); }
+    render();
+  }
+  else if (node.dataset.scope === "selection" && node.dataset.field === "target") {
+    state.target = node.value; state.preview = null; state.printResult = null;
+    try { localStorage.setItem("dhr-target", state.target); } catch (error) { console.error("Không lưu được đích in:", error); }
+    render();
+  }
+  else if (node.dataset.scope === "version" && node.dataset.field === "version") render();
+  else if (node.dataset.scope === "mapping" && node.dataset.field === "kind") {
+    const m = selectedVersion()?.mappings[Number(node.dataset.index)];
+    if (m) {
+      if (!hasValue(m.kind)) m.argument = "";
+      if (!isSublotKind(m.kind)) m.sublot_index = null;
+    }
+    render();
+  }
+});
+
+const themeButton = $("#theme-toggle");
+function setTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  themeButton.innerHTML = theme === "dark" ? `☀ <span>${e(t("theme.light"))}</span>` : `☾ <span>${e(t("theme.dark"))}</span>`;
+  try { localStorage.setItem("dhr-theme", theme); } catch (error) { console.error("Không lưu được giao diện:", error); }
+}
+themeButton.addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+try { document.documentElement.dataset.theme = localStorage.getItem("dhr-theme") === "dark" ? "dark" : "light"; } catch (error) { console.error("Không đọc được giao diện:", error); }
+
+// Báo ngôn ngữ cho backend để thông báo lỗi dùng cùng ngôn ngữ với giao diện.
+function syncBackendLanguage() {
+  if (!invoke) return Promise.resolve();
+  return invoke("set_language", { lang: language() }).catch((error) => console.error("Không đặt được ngôn ngữ backend:", error));
+}
+function setLang(lang) {
+  setLanguage(lang);
+  try { localStorage.setItem("dhr-lang", language()); } catch (error) { console.error("Không lưu được ngôn ngữ:", error); }
+  syncBackendLanguage();
+  // Các danh sách trạng thái chứa chuỗi đã dịch từ backend; đọc lại theo ngôn ngữ mới.
+  state.templateSheets = Object.fromEntries(Object.entries(state.templateSheets).filter(([, value]) => Array.isArray(value)));
+  if (state.printersError) { state.printers = null; state.printersError = ""; }
+  applyStaticText();
+  render();
+}
+$("#lang-toggle").addEventListener("click", () => setLang(language() === "en" ? "vi" : "en"));
+applyStaticText();
+render();
+
+async function loadSettings() {
+  state.loading = true;
+  render();
+  try {
+    if (!invoke) throw t("load.noTauri");
+    await syncBackendLanguage();
+    const saved = await invoke("load_settings");
+    state.settings = saved.settings;
+    state.persistedSettings = structuredClone(saved.settings);
+    state.revision = saved.revision;
+    state.ready = true;
+    state.loadError = "";
+  } catch (error) {
+    state.ready = false;
+    state.loadError = t("load.failed", { error });
+  } finally {
+    state.loading = false;
+    render();
+  }
+}
+loadSettings();

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DHR Auto Print</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">D</div>
+        <div><strong>DHR</strong><span>Auto Print</span></div>
+      </div>
+      <div class="nav-caption" data-i18n="app.workspace">KHÔNG GIAN LÀM VIỆC</div>
+      <nav id="nav" aria-label="Điều hướng chính" data-i18n-label="app.navLabel">
+        <button data-page="overview"><span class="nav-icon">◫</span><span data-i18n="page.overview">Tổng quan</span></button>
+        <button data-page="input"><span class="nav-icon">⇩</span><span data-i18n="page.input">Nhập dữ liệu</span></button>
+        <button data-page="queue"><span class="nav-icon">▤</span><span data-i18n="page.queue">Danh sách in</span></button>
+        <button data-page="admin"><span class="nav-icon">⚙</span><span data-i18n="page.admin">Quản trị</span></button>
+      </nav>
+      <div class="sidebar-foot">
+        <div class="status-dot"></div>
+        <div><strong data-i18n="app.local">Làm việc cục bộ</strong><span data-i18n="app.localDetail">Dữ liệu trên máy này</span></div>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="breadcrumb"><span>DHR AUTO PRINT</span><span class="crumb-separator">/</span><strong id="breadcrumb">Tổng quan</strong></div>
+        <div class="topbar-actions">
+          <button id="lang-toggle" class="theme-button lang-button" type="button" aria-label="Chuyển sang tiếng Anh">EN</button>
+          <button id="theme-toggle" class="theme-button" type="button" aria-label="Chuyển giao diện sáng hoặc tối" data-i18n-label="theme.toggle">☾ <span>Chế độ tối</span></button>
+        </div>
+      </header>
+      <main id="content" tabindex="-1"></main>
+      <footer data-i18n="app.footer">Chỉ gửi lệnh in sau khi kiểm tra và xác nhận. Mẫu gốc luôn được giữ nguyên.</footer>
+    </div>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <form id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-description" class="muted"></p>
+      <div id="dialog-fields" class="dialog-fields"></div>
+      <p id="dialog-error" class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" id="dialog-cancel" class="button secondary" data-i18n="common.cancel">Hủy</button>
+        <button type="submit" class="button primary" data-i18n="common.confirm">Xác nhận</button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

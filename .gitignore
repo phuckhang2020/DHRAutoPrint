@@ -1,0 +1,11 @@
+/target/
+/gen/
+
+# Template và dữ liệu Excel là tài liệu nội bộ - không commit
+# (thư mục template cụ thể được loại trừ trong .git/info/exclude)
+*.xlsx
+~$*
+
+# Công cụ cục bộ
+/graphify-out/
+/.mcp.json
