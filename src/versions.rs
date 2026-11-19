@@ -1,0 +1,374 @@
+//! Dữ liệu phiên bản tài liệu lấy từ file export của Windchill và kiểm tra
+//! phiên bản đã cấu hình trước khi in.
+
+use crate::tr;
+use std::cmp::Ordering;
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use calamine::{Reader, open_workbook_auto};
+use serde::{Deserialize, Serialize};
+
+use crate::config::{ExportColumns, Settings};
+use crate::domain::Batch;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocVersion {
+    pub number: String,
+    pub version: String,
+    pub revision: String,
+    pub state: String,
+}
+
+/// Phần revision của version Windchill: `B.3` → `B`.
+pub fn revision(version: &str) -> String {
+    version
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// So sánh revision: số theo giá trị; chữ theo độ dài rồi thứ tự (Z < AA).
+pub fn compare_revisions(a: &str, b: &str) -> Ordering {
+    let (a, b) = (a.trim().to_uppercase(), b.trim().to_uppercase());
+    match (a.parse::<u64>(), b.parse::<u64>()) {
+        (Ok(x), Ok(y)) => x.cmp(&y),
+        _ => a.len().cmp(&b.len()).then_with(|| a.cmp(&b)),
+    }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+fn excel_table(path: &Path) -> Result<Vec<Vec<Vec<String>>>, String> {
+    let mut workbook = open_workbook_auto(path).map_err(|e| {
+        tr!(
+            "Không mở được file export: {e}. Nếu Windchill xuất dạng .xls, hãy chọn xuất CSV hoặc XLSX.",
+            "Could not open the export file: {e}. If Windchill exported .xls, export as CSV or XLSX instead."
+        )
+    })?;
+    let mut tables = Vec::new();
+    for name in workbook.sheet_names().to_owned() {
+        if let Ok(range) = workbook.worksheet_range(&name) {
+            tables.push(
+                range
+                    .rows()
+                    .map(|row| row.iter().map(|cell| cell.to_string()).collect())
+                    .collect(),
+            );
+        }
+    }
+    Ok(tables)
+}
+
+fn csv_table(path: &Path) -> Result<Vec<Vec<String>>, String> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        tr!(
+            "Không đọc được file export: {e}",
+            "Could not read the export file: {e}"
+        )
+    })?;
+    let text =
+        String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).into_owned();
+    // Đoán dấu phân cách theo các dòng đầu (dòng tiêu đề có thể nằm sau vài dòng mô tả).
+    let head: Vec<&str> = text.lines().take(30).collect();
+    let delimiter = b",;\t"
+        .iter()
+        .copied()
+        .rev()
+        .max_by_key(|d| {
+            head.iter()
+                .map(|l| l.bytes().filter(|b| b == d).count())
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(b',');
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .delimiter(delimiter)
+        .from_reader(text.as_bytes());
+    let mut rows = Vec::new();
+    for record in reader.records() {
+        let record =
+            record.map_err(|e| tr!("File CSV không hợp lệ: {e}", "Invalid CSV file: {e}"))?;
+        rows.push(record.iter().map(str::to_string).collect());
+    }
+    Ok(rows)
+}
+
+fn rows_from_table(table: &[Vec<String>], columns: &ExportColumns) -> Option<Vec<DocVersion>> {
+    let position = |header: &[String], name: &str| header.iter().position(|h| same(h, name));
+    for (index, header) in table.iter().enumerate().take(50) {
+        let (Some(number), Some(version), Some(state)) = (
+            position(header, &columns.number),
+            position(header, &columns.version),
+            position(header, &columns.state),
+        ) else {
+            continue;
+        };
+        let cell = |row: &Vec<String>, i: usize| {
+            row.get(i).map(|s| s.trim().to_string()).unwrap_or_default()
+        };
+        return Some(
+            table[index + 1..]
+                .iter()
+                .filter(|row| !cell(row, number).is_empty())
+                .map(|row| {
+                    let version = cell(row, version);
+                    DocVersion {
+                        number: cell(row, number),
+                        revision: revision(&version),
+                        version,
+                        state: cell(row, state),
+                    }
+                })
+                .collect(),
+        );
+    }
+    None
+}
+
+/// Đọc file export (.xlsx/.xls/.xlsm/.csv/.txt) theo tên cột đã cấu hình.
+pub fn read_export(path: &Path, columns: &ExportColumns) -> Result<Vec<DocVersion>, String> {
+    let extension = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let tables = if matches!(extension.as_str(), "csv" | "txt") {
+        vec![csv_table(path)?]
+    } else {
+        excel_table(path)?
+    };
+    tables
+        .iter()
+        .find_map(|table| rows_from_table(table, columns))
+        .ok_or_else(|| {
+            tr!(
+                "File {} không có dòng tiêu đề chứa các cột {}, {}, {}",
+                "File {} has no header row with the columns {}, {}, {}",
+                path.file_name().unwrap_or_default().to_string_lossy(),
+                columns.number,
+                columns.version,
+                columns.state
+            )
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionIssue {
+    pub sku: String,
+    pub document: String,
+    pub name: String,
+    pub configured: String,
+    /// Version đầy đủ mới nhất có hiệu lực (vd `B.3`).
+    pub latest_version: String,
+    /// Revision mới nhất (vd `B`).
+    pub latest: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct VersionCheck {
+    /// Có cấu hình script kiểm tra hoặc đã có dữ liệu phiên bản.
+    pub enabled: bool,
+    pub fetched_at: Option<String>,
+    /// Dữ liệu không được cập nhật trong hôm nay.
+    pub stale: bool,
+    pub newer: Vec<VersionIssue>,
+    /// Mã tài liệu không có trong dữ liệu (hoặc không có bản có hiệu lực).
+    pub missing: Vec<String>,
+}
+
+/// Bản có hiệu lực mới nhất của một mã tài liệu.
+pub fn latest<'a>(
+    data: &'a [DocVersion],
+    number: &str,
+    states: &[String],
+) -> Option<&'a DocVersion> {
+    data.iter()
+        .filter(|d| same(&d.number, number))
+        .filter(|d| states.is_empty() || states.iter().any(|s| same(s, &d.state)))
+        .max_by(|a, b| compare_revisions(&a.revision, &b.revision))
+}
+
+pub fn check(
+    settings: &Settings,
+    batches: &[Batch],
+    data: &[DocVersion],
+    fetched_at: Option<&str>,
+    today: &str,
+) -> VersionCheck {
+    let enabled = settings.automation.check.is_configured() || fetched_at.is_some();
+    let mut result = VersionCheck {
+        enabled,
+        fetched_at: fetched_at.map(str::to_string),
+        stale: fetched_at.is_none_or(|at| !at.starts_with(today)),
+        ..Default::default()
+    };
+    if fetched_at.is_none() {
+        return result;
+    }
+    let states = &settings.automation.columns.states;
+    let mut seen = BTreeSet::new();
+    for batch in batches {
+        let Some(sku) = settings.skus.iter().find(|s| s.code == batch.sku) else {
+            continue;
+        };
+        for doc in &sku.documents {
+            if !seen.insert((sku.code.clone(), doc.number.clone())) {
+                continue;
+            }
+            match latest(data, &doc.number, states) {
+                None => {
+                    if !result.missing.contains(&doc.number) {
+                        result.missing.push(doc.number.clone());
+                    }
+                }
+                Some(found) => {
+                    if compare_revisions(&found.revision, &revision(&doc.active_version))
+                        == Ordering::Greater
+                    {
+                        result.newer.push(VersionIssue {
+                            sku: sku.code.clone(),
+                            document: doc.number.clone(),
+                            name: doc.name.clone(),
+                            configured: doc.active_version.clone(),
+                            latest_version: found.version.clone(),
+                            latest: found.revision.clone(),
+                            state: found.state.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{Document, Sku};
+    use std::io::Write;
+
+    #[test]
+    fn compares_revisions() {
+        assert_eq!(revision(" B.3 "), "B");
+        assert_eq!(revision("A"), "A");
+        assert_eq!(compare_revisions("B", "a"), Ordering::Greater);
+        assert_eq!(compare_revisions("AA", "Z"), Ordering::Greater);
+        assert_eq!(compare_revisions("10", "9"), Ordering::Greater);
+        assert_eq!(compare_revisions("b", "B"), Ordering::Equal);
+    }
+
+    fn columns() -> ExportColumns {
+        ExportColumns::default()
+    }
+
+    #[test]
+    fn reads_csv_exports_with_preamble() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("export.csv");
+        let mut file = std::fs::File::create(&path).unwrap();
+        file.write_all(b"\xef\xbb\xbfSearch results;;\nNumber;Name;Version;State\nD1;Doc;B.3;Released\n;;;\nD2;Doc 2;A.1;In Work\n").unwrap();
+        drop(file);
+        let rows = read_export(&path, &columns()).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].revision, "B");
+        assert_eq!(rows[1].state, "In Work");
+        let plain = dir.path().join("plain.csv");
+        std::fs::write(
+            &plain,
+            "Search results\nNumber,Name,Version,State\nD1,\"Doc, one\",B.3,Released\n",
+        )
+        .unwrap();
+        let rows = read_export(&plain, &columns()).unwrap();
+        assert_eq!((rows.len(), rows[0].version.as_str()), (1, "B.3"));
+        let bad = ExportColumns {
+            number: "Doc No".into(),
+            ..columns()
+        };
+        assert!(read_export(&path, &bad).is_err());
+    }
+
+    #[test]
+    fn checks_configured_versions() {
+        let data = vec![
+            DocVersion {
+                number: "D1".into(),
+                version: "A.2".into(),
+                revision: "A".into(),
+                state: "Released".into(),
+            },
+            DocVersion {
+                number: "D1".into(),
+                version: "B.3".into(),
+                revision: "B".into(),
+                state: "released".into(),
+            },
+            DocVersion {
+                number: "D1".into(),
+                version: "C.1".into(),
+                revision: "C".into(),
+                state: "In Work".into(),
+            },
+            DocVersion {
+                number: "D2".into(),
+                version: "A.1".into(),
+                revision: "A".into(),
+                state: "Released".into(),
+            },
+        ];
+        let doc = |number: &str, active: &str| Document {
+            number: number.into(),
+            active_version: active.into(),
+            ..Default::default()
+        };
+        let settings = Settings {
+            skus: vec![Sku {
+                code: "S".into(),
+                documents: vec![doc("D1", "A"), doc("D2", "A"), doc("D3", "A")],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let batch = |n: &str| Batch {
+            sku: "S".into(),
+            number: n.into(),
+            rows: vec![],
+        };
+        let result = check(
+            &settings,
+            &[batch("B1"), batch("B2")],
+            &data,
+            Some("2026-11-20 08:00"),
+            "2026-11-20",
+        );
+        assert!(result.enabled && !result.stale);
+        assert_eq!(result.newer.len(), 1);
+        assert_eq!(
+            (
+                result.newer[0].latest.as_str(),
+                result.newer[0].latest_version.as_str()
+            ),
+            ("B", "B.3")
+        );
+        assert_eq!(result.missing, vec!["D3".to_string()]);
+        let stale = check(
+            &settings,
+            &[batch("B1")],
+            &data,
+            Some("2026-11-19 08:00"),
+            "2026-11-20",
+        );
+        assert!(stale.stale);
+        let none = check(&settings, &[batch("B1")], &[], None, "2026-11-20");
+        assert!(!none.enabled && none.newer.is_empty());
+    }
+}

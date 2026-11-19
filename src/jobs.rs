@@ -798,6 +798,7 @@ mod tests {
                 expression: expression.into(),
             })
             .collect(),
+            ..Default::default()
         };
         let row = |sub: &str, quantity: &str| -> Row {
             [

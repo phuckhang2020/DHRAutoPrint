@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use dhr_auto_print::automation::runner::{self, Vars};
+use dhr_auto_print::config::{ExportColumns, Script};
 use dhr_auto_print::tr;
-use dhr_auto_print::{domain, excel, i18n, input, jobs, storage};
+use dhr_auto_print::{domain, excel, i18n, input, jobs, storage, versions};
 use serde::Serialize;
 use std::sync::{
     Mutex,
@@ -13,6 +15,7 @@ use tauri::Manager;
 struct AppState {
     busy: AtomicBool,
     preview: Mutex<Option<CachedPreview>>,
+    automation: runner::Control,
 }
 
 struct CachedPreview {
@@ -301,6 +304,371 @@ fn print_preview(
     excel::execute(&preview.plan, &preview.target, mode)
 }
 
+// ---------------------------------------------------------------- Windchill
+
+fn now_text() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M").to_string()
+}
+
+fn today_text() -> String {
+    chrono::Local::now().date_naive().to_string()
+}
+
+fn temp_dir(prefix: &str) -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir()
+        .map_err(|e| {
+            tr!(
+                "Không tạo được thư mục tạm: {e}",
+                "Could not create a temporary folder: {e}"
+            )
+        })
+}
+
+fn vars(pairs: &[(&str, &str)]) -> Vars {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+        .collect()
+}
+
+/// Các lượt chạy của script kiểm tra theo kiểu lặp.
+fn check_rounds(settings: &dhr_auto_print::config::Settings) -> Vec<Vars> {
+    let today = today_text();
+    match settings.automation.check.repeat.as_str() {
+        "sku" => settings
+            .skus
+            .iter()
+            .map(|sku| vars(&[("SKU", &sku.code), ("Today", &today)]))
+            .collect(),
+        "document" => {
+            let mut seen = std::collections::BTreeSet::new();
+            let mut rounds = Vec::new();
+            for sku in &settings.skus {
+                for doc in &sku.documents {
+                    if seen.insert(doc.number.clone()) {
+                        rounds.push(vars(&[
+                            ("SKU", &sku.code),
+                            ("Document Number", &doc.number),
+                            ("Version", &doc.active_version),
+                            ("Today", &today),
+                        ]));
+                    }
+                }
+            }
+            rounds
+        }
+        _ => vec![vars(&[("Today", &today)])],
+    }
+}
+
+/// Đọc các file export, gộp dòng (bỏ trùng).
+fn parse_exports(
+    files: &[std::path::PathBuf],
+    columns: &ExportColumns,
+) -> Result<Vec<versions::DocVersion>, String> {
+    if files.is_empty() {
+        return Err(tr!(
+            "Script không tải về file nào",
+            "The script did not download any file"
+        ));
+    }
+    let mut rows = Vec::new();
+    for file in files {
+        for row in versions::read_export(file, columns)? {
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+    }
+    if rows.is_empty() {
+        return Err(tr!(
+            "File export không có dòng dữ liệu nào",
+            "The export file has no data rows"
+        ));
+    }
+    Ok(rows)
+}
+
+#[derive(Serialize)]
+struct UpdateResult {
+    status: storage::VersionStatus,
+    files: usize,
+}
+
+#[tauri::command]
+fn compile_locator(
+    element: String,
+) -> Result<dhr_auto_print::automation::locator::Locator, String> {
+    dhr_auto_print::automation::locator::compile(&element)
+}
+
+#[tauri::command(async)]
+fn automation_open(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let window = runner::ensure_window(&app, Some(&url))?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn automation_progress(state: tauri::State<'_, AppState>) -> runner::Progress {
+    state
+        .automation
+        .progress
+        .lock()
+        .map(|p| p.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn automation_stop(state: tauri::State<'_, AppState>) {
+    state.automation.cancel.store(true, Ordering::Relaxed);
+}
+
+#[tauri::command(async)]
+fn automation_highlight(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+    element: String,
+) -> Result<u64, String> {
+    let _operation = operation(&state)?;
+    let _run = state.automation.start("highlight");
+    runner::highlight(&app, &url, &element, &state.automation)
+}
+
+#[derive(Serialize)]
+struct TestResult {
+    files: Vec<String>,
+    rows: usize,
+}
+
+/// Chạy thử script đang soạn (chưa lưu) với biến mẫu; file tải về bị xóa sau đó.
+#[tauri::command(async)]
+fn automation_test(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    kind: String,
+    script: Script,
+    columns: ExportColumns,
+    sample: Vars,
+) -> Result<TestResult, String> {
+    let _operation = operation(&state)?;
+    let _run = state.automation.start(&kind);
+    let dir = temp_dir("dhr-test-")?;
+    let mut sample = sample;
+    sample.entry("Today".into()).or_insert_with(today_text);
+    let files = runner::run(&app, &script, &[sample], dir.path(), &state.automation)?;
+    let rows = if kind == "check" {
+        parse_exports(&files, &columns)?.len()
+    } else {
+        0
+    };
+    Ok(TestResult {
+        files: files
+            .iter()
+            .map(|f| {
+                f.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect(),
+        rows,
+    })
+}
+
+#[tauri::command(async)]
+fn update_versions(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<UpdateResult, String> {
+    let _operation = operation(&state)?;
+    let settings = storage::load(&database(&app)?)?.settings;
+    let script = &settings.automation.check;
+    if !script.is_configured() {
+        return Err(tr!(
+            "Chưa cấu hình script kiểm tra phiên bản (Quản trị → Windchill)",
+            "The version check script is not configured (Settings → Windchill)"
+        ));
+    }
+    let _run = state.automation.start("check");
+    let dir = temp_dir("dhr-versions-")?;
+    let files = runner::run(
+        &app,
+        script,
+        &check_rounds(&settings),
+        dir.path(),
+        &state.automation,
+    )?;
+    let rows = parse_exports(&files, &settings.automation.columns)?;
+    storage::save_versions(&mut database(&app)?, &rows, &now_text(), "auto")?;
+    Ok(UpdateResult {
+        status: storage::load_versions(&database(&app)?)?.1,
+        files: files.len(),
+    })
+}
+
+#[tauri::command(async)]
+fn import_versions_file(app: tauri::AppHandle) -> Result<Option<storage::VersionStatus>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Excel / CSV", &["xlsx", "xls", "xlsm", "csv", "txt"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    let settings = storage::load(&database(&app)?)?.settings;
+    let rows = parse_exports(&[path], &settings.automation.columns)?;
+    storage::save_versions(&mut database(&app)?, &rows, &now_text(), "file")?;
+    Ok(Some(storage::load_versions(&database(&app)?)?.1))
+}
+
+#[tauri::command(async)]
+fn version_status(app: tauri::AppHandle) -> Result<storage::VersionStatus, String> {
+    Ok(storage::load_versions(&database(&app)?)?.1)
+}
+
+#[tauri::command(async)]
+fn check_versions(
+    app: tauri::AppHandle,
+    batches: Vec<domain::Batch>,
+) -> Result<versions::VersionCheck, String> {
+    let db = database(&app)?;
+    let settings = storage::load(&db)?.settings;
+    let (rows, status) = storage::load_versions(&db)?;
+    Ok(versions::check(
+        &settings,
+        &batches,
+        &rows,
+        status.fetched_at.as_deref(),
+        &today_text(),
+    ))
+}
+
+#[derive(Serialize)]
+struct DownloadedDocument {
+    path: String,
+    sheets: Vec<String>,
+    revision: String,
+    version: String,
+}
+
+/// Tải tài liệu mới bằng script tải và lưu vào thư mục template của version hiện hành
+/// (không ghi đè file có sẵn).
+#[tauri::command(async)]
+fn download_document(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    sku: String,
+    document: String,
+) -> Result<DownloadedDocument, String> {
+    let _operation = operation(&state)?;
+    let db = database(&app)?;
+    let settings = storage::load(&db)?.settings;
+    let script = &settings.automation.download;
+    if !script.is_configured() {
+        return Err(tr!(
+            "Chưa cấu hình script tải tài liệu (Quản trị → Windchill)",
+            "The document download script is not configured (Settings → Windchill)"
+        ));
+    }
+    let doc = settings
+        .skus
+        .iter()
+        .find(|s| s.code == sku)
+        .and_then(|s| s.documents.iter().find(|d| d.number == document))
+        .ok_or_else(|| {
+            tr!(
+                "Không tìm thấy tài liệu {document}",
+                "Document {document} not found"
+            )
+        })?;
+    let folder = doc
+        .versions
+        .iter()
+        .find(|v| v.version == doc.active_version)
+        .and_then(|v| {
+            std::path::Path::new(&v.template)
+                .parent()
+                .map(|p| p.to_path_buf())
+        })
+        .filter(|p| p.is_dir())
+        .ok_or_else(|| {
+            tr!(
+                "{document}: không xác định được thư mục template của version hiện hành",
+                "{document}: cannot determine the template folder of the active version"
+            )
+        })?;
+    let (rows, _) = storage::load_versions(&db)?;
+    let latest = versions::latest(&rows, &document, &settings.automation.columns.states)
+        .cloned()
+        .ok_or_else(|| {
+            tr!(
+                "{document}: không có trong dữ liệu phiên bản",
+                "{document}: not in the version data"
+            )
+        })?;
+    let _run = state.automation.start("download");
+    let dir = temp_dir("dhr-download-")?;
+    let round = vars(&[
+        ("SKU", &sku),
+        ("Document Number", &document),
+        ("Version", &latest.version),
+        ("Revision", &latest.revision),
+        ("Today", &today_text()),
+    ]);
+    let files = runner::run(&app, script, &[round], dir.path(), &state.automation)?;
+    let file = files.first().ok_or_else(|| {
+        tr!(
+            "Script không tải về file nào",
+            "The script did not download any file"
+        )
+    })?;
+    if !file
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
+    {
+        return Err(tr!(
+            "File tải về {} không phải .xlsx",
+            "The downloaded file {} is not .xlsx",
+            file.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    }
+    let stem = file
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let name = if stem == document || stem.starts_with(&format!("{document}_")) {
+        format!("{stem}.xlsx")
+    } else {
+        format!("{document}_{}.xlsx", latest.revision)
+    };
+    let mut destination = folder.join(&name);
+    if destination.exists() {
+        destination = runner::unique_path(folder.join(format!(
+            "{}_{}.xlsx",
+            name.trim_end_matches(".xlsx"),
+            latest.revision
+        )));
+    }
+    std::fs::copy(file, &destination).map_err(|e| {
+        tr!(
+            "Không lưu được tài liệu vào {}: {e}",
+            "Could not save the document to {}: {e}",
+            destination.display()
+        )
+    })?;
+    let sheets = input::workbook_sheets(&destination)?;
+    Ok(DownloadedDocument {
+        path: destination.to_string_lossy().into_owned(),
+        sheets,
+        revision: latest.revision,
+        version: latest.version,
+    })
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
@@ -317,7 +685,18 @@ fn main() {
             list_printers,
             pick_pdf_folder,
             preview_plan,
-            print_preview
+            print_preview,
+            compile_locator,
+            automation_open,
+            automation_progress,
+            automation_stop,
+            automation_highlight,
+            automation_test,
+            update_versions,
+            import_versions_file,
+            version_status,
+            check_versions,
+            download_document
         ])
         .run(tauri::generate_context!())
         .expect("Không thể khởi động DHR Auto Print");

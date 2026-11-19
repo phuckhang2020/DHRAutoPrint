@@ -28,6 +28,8 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 | `src/config.rs` | `Settings → Sku → Document → DocumentVersion { template, sheets, mappings, max_sublots, check_version… }`; `validate_draft`; `Mapping::migrate` chuyển cấu hình cũ khi load. |
 | `src/jobs.rs` | `prepare()` tạo `Plan` (danh sách `PrintJob` + `CellWrite`), kiểm tra coverage sub-batch, hash template. |
 | `src/excel.rs` + `src/excel.ps1` (+ `src/page_setup.ps1` đọc thiết lập trang) | Sao chép template sang thư mục tạm, gửi JSON cho PowerShell 5.1 điều khiển Excel. `Target = Printer{name} \| Pdf`; `Mode = Validate \| Print \| Pdf`. Script ghi kèm BOM UTF-8. |
+| `src/automation/` | `locator.rs` biên dịch element dán từ DevTools → CSS/XPath (bỏ id động); `runner.rs` điều khiển cửa sổ WebView2 `windchill` (`with_webview` → `ExecuteScript` + CDP `Input.*`, `on_download`, popup mở trong cùng cửa sổ, chờ đăng nhập SSO tối đa 5 phút); `runtime.js` tìm phần tử trong iframe/shadow DOM. |
+| `src/versions.rs` | Đọc file export Windchill (xlsx/csv, tự tìm dòng tiêu đề, đoán dấu phân cách), `revision("B.3")="B"`, so sánh revision, `check()` trước khi in. |
 | `src/storage.rs` | SQLite: cấu hình JSON + revision chống ghi đè. |
 | `src/i18n.rs` | `tr!("VI", "EN", args)` cho mọi thông báo backend; `set_english`. |
 | `web/app.js`, `web/i18n.js`, `web/index.html` | UI thuần JS (render bằng template string, luôn `e()`/`escapeHtml`), chuỗi giao diện qua `t(key)`; từ điển `[vi, en]` trong `i18n.js`. |
@@ -55,10 +57,13 @@ giấy (Excel trả khổ mặc định của máy in). JS: `parsePageSetup`/`pa
 Ba nguồn `sub_batch*` cần `sublot_index` (lưu từ 0, UI hiển thị từ 1); sub-batch
 không tồn tại → ô bị xóa trống. `default_value` chỉ còn để đọc cấu hình cũ.
 
+Windchill: `Settings.automation { check, download: Script { url, repeat, steps: Step { label, element, action, value, timeout } }, columns }`; dữ liệu phiên bản ở bảng SQLite `doc_versions` + `version_meta`. Lệnh: `update_versions`, `import_versions_file`, `check_versions`, `download_document`, `automation_*`, `compile_locator`. Frontend: `versionGate()` chạy trước `preview_plan`; `choice()` là hộp thoại nút tùy chỉnh. Đã thử end-to-end trên trang giả lập cục bộ (iframe, id ExtJS, Enter, tải CSV, đổi kích thước cửa sổ); chưa thử trên Windchill thật.
+
 ## Quy ước bắt buộc
 
 - Mọi chuỗi hiển thị mới phải có cả VI và EN: frontend thêm khoá vào
   `web/i18n.js`, backend dùng `tr!`, PowerShell dùng `T 'vi' 'en'`.
+- URL Windchill và tên/màn hình nội bộ chỉ nằm trong cấu hình người dùng; không đưa vào README, test, commit.
 - Không sửa template gốc; không gửi lệnh in thử khi chưa được người dùng đồng ý
   (dùng Xuất PDF để kiểm thử).
 - Đổi tên trường/kiểu dữ liệu phải đồng bộ giữa JS, struct Rust và JSON gửi
@@ -87,5 +92,5 @@ hoặc commit message. Có thể dùng chúng trên máy để kiểm thử th�
 
 - Cần người dùng thử tay toàn bộ giao diện song ngữ, tính năng sao chép ánh xạ và
   Nhân bản SKU / Sao chép tài liệu (`cloneDocument` trong `web/app.js`), và
-  các tính năng v0.3.0 (đã test OK) và v0.4.0: Thiết lập trang in, Đọc thiết lập
-  trang từ file.
+  tính năng v0.5.0 Windchill trên hệ thống thật (đăng nhập SSO, script kiểm
+  tra/tải, hai hộp thoại cảnh báo phiên bản).

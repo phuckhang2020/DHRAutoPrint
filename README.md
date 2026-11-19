@@ -102,6 +102,40 @@ mã nguồn cần đóng ứng dụng và build lại.
    - Không có `=` là text ghép chuỗi, vd `{Batch}-{Mixing Batch}`.
 9. Nhấn **Lưu cấu hình**.
 
+## Windchill: kiểm tra phiên bản tài liệu
+
+App tự thao tác Windchill trong một cửa sổ riêng (không cần Power Automate) để
+lấy dữ liệu phiên bản và tải tài liệu mới. Cấu hình ở **Quản trị → Windchill**:
+
+1. **Mở Windchill để đăng nhập:** lần đầu tự đăng nhập SSO trong cửa sổ này;
+   app nhớ phiên đăng nhập và **không lưu mật khẩu**.
+2. **Script kiểm tra phiên bản:** nhập trang bắt đầu, chọn chạy một lần / mỗi
+   SKU / mỗi mã tài liệu, rồi thêm các bước dạng **Nhãn – Element – Loại – Giá
+   trị** (vd `SKU – <input …> – Input – {SKU}`, `Search – <button …> – Click`).
+   Script phải có bước **Click tải file** để lấy file export (Excel/CSV).
+3. **Lấy element:** trên trang Windchill, chuột phải ô/nút → Inspect → chuột
+   phải dòng HTML → Copy → **Copy element** (hoặc Copy selector / Copy XPath),
+   dán vào cột Element. Dòng "App hiểu là" cho biết app sẽ tìm phần tử thế nào
+   (bỏ qua id sinh tự động); **Tìm thử** viền đỏ phần tử trên trang đang mở. App
+   thao tác theo phần tử nên không phụ thuộc kích thước cửa sổ/màn hình; khi giao
+   diện Windchill đổi, chỉ cần dán lại element cho bước bị lỗi.
+4. **Cột trong file export:** tên cột mã tài liệu, phiên bản, trạng thái và các
+   trạng thái có hiệu lực (mặc định `Number`, `Version`, `State`, `Released`).
+5. **Script tải tài liệu mới:** các bước tìm và tải file `.xlsx` của một mã tài
+   liệu, dùng biến `{Document Number}`, `{Version}`, `{Revision}`.
+
+Sử dụng: nhấn **Cập nhật dữ liệu phiên bản** (Tổng quan hoặc Danh sách in) mỗi
+khi mở app; có thể **Nạp file export…** bằng tay. Khi **Kiểm tra & xem trước**,
+nếu Windchill có revision mới hơn version đang cấu hình (vd cấu hình `A`,
+Windchill `B.3`), app hỏi *"Tài liệu này đã có phiên bản mới, bạn có muốn cập
+nhật?"*:
+
+- **Có:** chạy script tải tài liệu, lưu file vào thư mục template hiện tại
+  (không ghi đè), tạo version mới sao chép cấu hình version cũ và mở Quản trị để
+  bạn kiểm tra, chọn làm version hiện hành rồi lưu.
+- **Không:** app yêu cầu xác nhận *"Bạn chắc chắn muốn sử dụng phiên bản này,
+  hãy đảm bảo phiên bản này sẽ không vi phạm quy trình hiện hành."* trước khi in.
+
 ## Nhập dữ liệu và in
 
 1. **Nhập dữ liệu:** chọn file `.xlsx` có một worksheet, hoặc dán bảng từ

@@ -12,6 +12,7 @@ const state = {
   sku: 0, doc: 0, version: 0, family: 0, custom: 0, dirty: false, working: false,
   ready: false, loading: true, loadError: "",
   templateSheets: {}, printers: null, printersError: "", target: "printer:", skipRevisionHistory: true,
+  versionStatus: null, automationRunning: false, progress: null, compiled: {},
 };
 try { state.target = localStorage.getItem("dhr-target") || "printer:"; } catch (error) { console.error("Không đọc được đích in:", error); }
 try { state.skipRevisionHistory = localStorage.getItem("dhr-skip-revision-history") !== "false"; } catch (error) { console.error("Không đọc được tuỳ chọn Revision History:", error); }
@@ -382,6 +383,174 @@ function targetCard() {
     ${state.printersError ? `<div class="banner error">${e(state.printersError)}</div>` : ""}${note}</div>`;
 }
 
+// ------------------------------------------------------------- Windchill
+const stepActions = () => [["open", t("auto.actOpen")], ["input", t("auto.actInput")], ["click", t("auto.actClick")], ["enter", t("auto.actEnter")], ["wait", t("auto.actWait")], ["download", t("auto.actDownload")], ["delay", t("auto.actDelay")]];
+const needsElement = (action) => ["input", "click", "enter", "wait", "download"].includes(action);
+const needsValue = (action) => ["open", "input", "delay"].includes(action);
+function automation() { return state.settings.automation; }
+function scriptUrl(script) { return script.url || script.steps.find((s) => s.action === "open")?.value || ""; }
+function anyScriptUrl() { const a = automation(); return scriptUrl(a.check) || scriptUrl(a.download); }
+// Bộ chọn mà app hiểu từ element đã dán (gọi backend, lưu tạm theo chuỗi element).
+function compiledLine(element) {
+  if (!element.trim()) return "";
+  const entry = state.compiled[element];
+  if (entry === undefined) {
+    state.compiled[element] = "loading";
+    invoke("compile_locator", { element })
+      .then((locator) => { state.compiled[element] = locator; })
+      .catch((error) => { state.compiled[element] = { error: String(error) }; })
+      .finally(() => { if (state.page === "admin" && state.tab === "windchill") render(); });
+    return "";
+  }
+  if (entry === "loading") return "";
+  if (entry.error) return `<div class="compiled error">${e(entry.error)}</div>`;
+  return `<div class="compiled"><span>${e(t("auto.understood"))}</span> <code>${e(entry.kind.toUpperCase())} ${e(entry.value)}</code>${entry.note ? `<div class="compiled warn">${e(entry.note)}</div>` : ""}</div>`;
+}
+function stepRow(kind, step, index, count) {
+  const attrs = (field) => `data-scope="step" data-script="${kind}" data-index="${index}" data-field="${field}"`;
+  const placeholder = step.action === "open" ? "https://…" : step.action === "delay" ? t("auto.seconds") : step.action === "input" ? "{SKU}" : "—";
+  return `<tr>
+    <td class="step-no">${index + 1}</td>
+    <td><input ${attrs("label")} value="${e(step.label)}" placeholder="${e(t("auto.labelPlaceholder"))}" aria-label="${e(t("auto.label"))}"></td>
+    <td class="step-element"><textarea ${attrs("element")} rows="2" class="code" placeholder="${e(t("auto.elementPlaceholder"))}" aria-label="Element" ${needsElement(step.action) ? "" : "disabled"}>${e(step.element)}</textarea>${needsElement(step.action) ? compiledLine(step.element) : ""}</td>
+    <td><select ${attrs("action")} aria-label="${e(t("auto.action"))}">${selectOptions(stepActions(), step.action)}</select></td>
+    <td><input ${attrs("value")} value="${e(step.value)}" placeholder="${e(placeholder)}" aria-label="${e(t("auto.value"))}" ${needsValue(step.action) ? "" : "disabled"}></td>
+    <td><input class="short" type="number" min="1" max="1800" ${attrs("timeout")} value="${step.timeout ?? ""}" placeholder="${step.action === "download" ? 120 : 30}" aria-label="${e(t("auto.timeout"))}"></td>
+    <td><div class="step-actions">${button("↑", "step-up", "secondary small", `data-script="${kind}" data-index="${index}" ${index ? "" : "disabled"} title="${e(t("auto.up"))}"`)}${button("↓", "step-down", "secondary small", `data-script="${kind}" data-index="${index}" ${index < count - 1 ? "" : "disabled"} title="${e(t("auto.down"))}"`)}${button(t("auto.find"), "step-find", "secondary small", `data-script="${kind}" data-index="${index}" ${needsElement(step.action) && step.element.trim() ? "" : "disabled"}`)}${button(t("common.delete"), "step-remove", "danger small", `data-script="${kind}" data-index="${index}"`)}</div></td></tr>`;
+}
+function scriptCard(kind) {
+  const script = automation()[kind];
+  const repeat = kind === "check" ? field(t("auto.repeat"), "script", "repeat", script.repeat || "once", { options: [["once", t("auto.repeatOnce")], ["sku", t("auto.repeatSku")], ["document", t("auto.repeatDoc")]] }) : "";
+  const rows = script.steps.map((step, index) => stepRow(kind, step, index, script.steps.length));
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t(`auto.${kind}Title`))}</h2><p>${e(t(`auto.${kind}Text`))}</p></div><div class="actions">${button(t("auto.test"), "script-test", "secondary small", `data-script="${kind}" ${script.steps.length ? "" : "disabled"}`)}</div></div>
+    <div class="form-grid two">${field(t("auto.url"), "script", "url", script.url, { placeholder: "https://…/Windchill/app/" }).replace('data-scope="script"', `data-scope="script" data-script="${kind}"`)}${repeat.replace('data-scope="script"', `data-scope="script" data-script="${kind}"`)}</div>
+    ${table(["#", t("auto.label"), "Element", t("auto.action"), t("auto.value"), t("auto.timeout"), ""], rows, t("auto.noSteps"))}
+    <div class="table-footer-actions">${button(t("auto.addStep"), "step-add", "secondary small", `data-script="${kind}"`)}</div>
+    <p class="help">${e(t(kind === "check" ? "auto.checkVars" : "auto.downloadVars"))}</p></div>`;
+}
+function windchillPage() {
+  const columns = automation().columns;
+  const col = (label, key, value, placeholder = "") => `<label class="field">${e(label)}<input data-scope="columns" data-field="${key}" value="${e(value)}" placeholder="${e(placeholder)}"></label>`;
+  return `<div class="stack">
+    <div class="card"><div class="card-heading"><div><h2>${e(t("auto.title"))}</h2><p>${e(t("auto.text"))}</p></div>${button(t("auto.openLogin"), "automation-open", "secondary small", anyScriptUrl() ? "" : "disabled")}</div>
+      <ol class="guide"><li>${e(t("auto.guide1"))}</li><li>${e(t("auto.guide2"))}</li><li>${e(t("auto.guide3"))}</li><li>${e(t("auto.guide4"))}</li></ol></div>
+    ${scriptCard("check")}
+    <div class="card"><div class="card-heading"><div><h2>${e(t("auto.columnsTitle"))}</h2><p>${e(t("auto.columnsText"))}</p></div></div>
+      <div class="form-grid">${col(t("auto.colNumber"), "number", columns.number, "Number")}${col(t("auto.colVersion"), "version", columns.version, "Version")}${col(t("auto.colState"), "state", columns.state, "State")}${col(t("auto.colStates"), "states", columns.states.join(", "), "Released")}</div></div>
+    ${scriptCard("download")}
+  </div>`;
+}
+function versionCard() {
+  const status = state.versionStatus;
+  const configured = automation()?.check.steps.length > 0;
+  if (!configured && !status?.fetched_at) return "";
+  const today = new Date().toLocaleDateString("sv-SE");
+  const stale = !status?.fetched_at || !status.fetched_at.startsWith(today);
+  const info = status?.fetched_at
+    ? t("ver.status", { at: status.fetched_at, count: status.count, source: status.source === "file" ? t("ver.sourceFile") : t("ver.sourceAuto") })
+    : t("ver.none");
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t("ver.title"))}</h2><p>${e(info)}</p></div><div class="actions">${stale ? `<span class="pill warn">${e(t("ver.stale"))}</span>` : `<span class="pill">${e(t("ver.fresh"))}</span>`}</div></div>
+    <div class="actions">${button(t("ver.update"), "update-versions", "primary", configured && !state.automationRunning ? "" : "disabled")}${button(t("ver.import"), "import-versions", "secondary", state.automationRunning ? "disabled" : "")}</div></div>`;
+}
+// Thanh tiến độ tự động hóa (ngoài #content để không bị vẽ lại).
+function renderProgress() {
+  let bar = $("#automation-bar");
+  if (!bar) { bar = document.createElement("div"); bar.id = "automation-bar"; bar.className = "automation-bar"; bar.setAttribute("role", "status"); document.body.append(bar); }
+  bar.hidden = !state.automationRunning;
+  if (!state.automationRunning) return;
+  const p = state.progress || {};
+  const parts = [p.message || t("auto.starting")];
+  if (p.steps) parts.push(t("auto.stepOf", { step: p.step, steps: p.steps }));
+  if (p.rounds > 1) parts.push(t("auto.roundOf", { round: p.round, rounds: p.rounds }));
+  bar.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${e(t("auto.running"))} ${e(parts.join(" · "))}</span>${button(t("auto.stop"), "automation-stop", "danger small")}`;
+}
+async function runAutomation(task) {
+  state.automationRunning = true; state.progress = null; renderProgress(); render();
+  const timer = setInterval(() => {
+    invoke("automation_progress").then((progress) => { state.progress = progress; renderProgress(); }).catch(() => {});
+  }, 500);
+  try { return await task(); }
+  finally { clearInterval(timer); state.automationRunning = false; state.progress = null; renderProgress(); render(); }
+}
+// Hộp thoại lựa chọn với nút tùy chỉnh; trả value của nút, "cancel" khi đóng/Esc.
+function choice(title, text, options, withCancel = true) {
+  return new Promise((resolve) => {
+    const node = $("#dialog");
+    $("#dialog-title").textContent = title;
+    $("#dialog-description").textContent = text;
+    $("#dialog-error").textContent = "";
+    $("#dialog-fields").replaceChildren();
+    const actions = node.querySelector(".dialog-actions");
+    const defaults = [...actions.children];
+    defaults.forEach((b) => { b.hidden = true; });
+    let result = "cancel";
+    const make = (label, style, value) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = `button ${style}`; b.textContent = label;
+      b.addEventListener("click", () => { result = value; node.close(); });
+      return b;
+    };
+    const added = [...(withCancel ? [make(t("common.cancel"), "secondary", "cancel")] : []), ...options.map(([value, label], i) => make(label, i === options.length - 1 ? "primary" : "secondary", value))];
+    actions.append(...added);
+    $("#dialog-form").onsubmit = (event) => event.preventDefault();
+    node.addEventListener("close", () => { added.forEach((b) => b.remove()); defaults.forEach((b) => { b.hidden = false; }); resolve(result); }, { once: true });
+    node.showModal();
+    added[added.length - 1]?.focus();
+  });
+}
+async function refreshVersionStatus() {
+  try { state.versionStatus = await invoke("version_status"); } catch (error) { console.error("Không đọc được dữ liệu phiên bản:", error); }
+}
+async function updateVersions() {
+  const result = await runAutomation(() => invoke("update_versions"));
+  state.versionStatus = result.status;
+  toast(t("ver.updated", { count: result.status.count, files: result.files }));
+}
+// Tải tài liệu mới và tạo version mới (sao chép version hiện hành) để người dùng cấu hình lại.
+async function updateDocument(issue) {
+  if (state.dirty) throw t("ver.saveFirst");
+  const result = await runAutomation(() => invoke("download_document", { sku: issue.sku, document: issue.document }));
+  const skuIndex = state.settings.skus.findIndex((s) => s.code === issue.sku);
+  const doc = state.settings.skus[skuIndex]?.documents.find((d) => d.number === issue.document);
+  if (!doc) throw t("ver.docGone", { document: issue.document });
+  const base = doc.versions.find((v) => v.version === doc.active_version);
+  const next = base ? structuredClone(base) : { check_version: false, version_sheet: "", version_cell: "", max_sublots: null, sheets: [], mappings: [] };
+  let name = result.revision;
+  for (let n = 2; doc.versions.some((v) => v.version === name); n++) name = `${result.revision} (${n})`;
+  next.version = name; next.template = result.path;
+  state.templateSheets[result.path] = result.sheets;
+  doc.versions.push(next);
+  state.sku = skuIndex; state.doc = state.settings.skus[skuIndex].documents.indexOf(doc); state.version = doc.versions.length - 1;
+  state.page = "admin"; state.tab = "sku"; resetQueue(); markDirty();
+  toast(t("ver.downloaded", { document: issue.document, version: name, path: result.path }));
+}
+// Kiểm tra phiên bản trước khi xem trước/in; trả true nếu được phép tiếp tục.
+async function versionGate() {
+  const result = await invoke("check_versions", { batches: state.batches });
+  if (!result.enabled) return true;
+  if (result.stale) {
+    const answer = await choice(t("ver.staleTitle"), result.fetched_at ? t("ver.staleText", { at: result.fetched_at }) : t("ver.noneText"), [["continue", t("ver.continue")], ["update", t("ver.updateNow")]]);
+    if (answer === "update") {
+      try { await updateVersions(); } catch (error) { toast(error, true); return false; }
+      return versionGate();
+    }
+    if (answer !== "continue") return false;
+  }
+  for (const issue of result.newer) {
+    const label = `${issue.document}${issue.name ? ` · ${issue.name}` : ""}`;
+    const first = await choice(t("ver.newerTitle"), t("ver.newerText", { document: label, configured: issue.configured, latest: issue.latest_version, state: issue.state }), [["no", t("common.no")], ["yes", t("common.yes")]], false);
+    if (first === "yes") { await updateDocument(issue); return false; }
+    if (first !== "no") return false;
+    const second = await choice(t("ver.confirmTitle"), t("ver.confirmText", { document: issue.document, configured: issue.configured }), [["use", t("ver.useAnyway")]]);
+    if (second !== "use") return false;
+  }
+  if (result.missing.length) {
+    const answer = await choice(t("ver.missingTitle"), t("ver.missingText", { documents: result.missing.join(", ") }), [["continue", t("ver.continue")]]);
+    if (answer !== "continue") return false;
+  }
+  return true;
+}
+
 function overview() {
   const docs = state.settings.skus.reduce((sum, sku) => sum + sku.documents.length, 0);
   const pending = state.settings.skus.reduce((sum, sku) => sum + sku.documents.filter((doc) => !doc.active_version).length, 0);
@@ -398,6 +567,7 @@ function overview() {
       <div class="card"><div class="card-heading"><div><h2>${e(t("overview.stepsTitle"))}</h2><p>${e(t("overview.stepsText"))}</p></div></div>
         <div class="steps">${step(1)}${step(2)}${step(3)}</div>
       </div>
+      ${versionCard()}
       ${state.settings.skus.length === 0 ? `<div class="banner">${e(t("overview.noConfig"))}</div>` : ""}
     </div>`;
 }
@@ -443,6 +613,7 @@ function queuePage() {
     <div class="stack">
       ${!state.batches.length ? `<div class="banner">${e(t("queue.noData"))}</div>` : ""}
       ${state.dirty ? `<div class="banner">${e(t("queue.dirty"))}</div>` : ""}
+      ${versionCard()}
       ${result}
       ${targetCard()}
       <div class="card"><div class="card-heading"><div><h2>${e(t("queue.checkTitle"))}</h2><p>${e(t("queue.checkText"))}</p></div>${button(state.working ? t("queue.checking") : t("queue.check"), "preview", "primary", !state.batches.length || state.dirty || state.working ? "disabled" : "")}</div>
@@ -562,8 +733,8 @@ function customPage() {
 
 function adminPage() {
   return `${heading(t("admin.kicker"), t("page.admin"), t("admin.description"), `<span id="dirty-badge" class="pill ${state.dirty ? "warn" : "muted"}">${e(state.dirty ? t("admin.unsaved") : t("admin.saved"))}</span>${button(t("admin.save"), "save", "primary", state.working ? "disabled" : "")}`)}
-    <div class="tabs"><button class="${state.tab === "sku" ? "active" : ""}" data-action="tab-sku">${e(t("admin.tabSku"))}</button><button class="${state.tab === "family" ? "active" : ""}" data-action="tab-family">${e(t("admin.tabFamily"))}</button><button class="${state.tab === "custom" ? "active" : ""}" data-action="tab-custom">${e(t("admin.tabCustom"))}</button></div>
-    ${state.tab === "sku" ? `<div class="admin-layout">${skuList()}${skuDetails()}</div>` : state.tab === "custom" ? customPage() : familyPage()}`;
+    <div class="tabs"><button class="${state.tab === "sku" ? "active" : ""}" data-action="tab-sku">${e(t("admin.tabSku"))}</button><button class="${state.tab === "family" ? "active" : ""}" data-action="tab-family">${e(t("admin.tabFamily"))}</button><button class="${state.tab === "custom" ? "active" : ""}" data-action="tab-custom">${e(t("admin.tabCustom"))}</button><button class="${state.tab === "windchill" ? "active" : ""}" data-action="tab-windchill">Windchill</button></div>
+    ${state.tab === "sku" ? `<div class="admin-layout">${skuList()}${skuDetails()}</div>` : state.tab === "custom" ? customPage() : state.tab === "windchill" ? windchillPage() : familyPage()}`;
 }
 
 // Cập nhật các chuỗi tĩnh trong index.html theo ngôn ngữ hiện tại.
@@ -612,6 +783,54 @@ async function action(name, node) {
     case "tab-sku": state.tab = "sku"; break;
     case "tab-family": state.tab = "family"; break;
     case "tab-custom": state.tab = "custom"; break;
+    case "tab-windchill": state.tab = "windchill"; break;
+    case "update-versions": await updateVersions(); break;
+    case "import-versions": {
+      const status = await invoke("import_versions_file");
+      if (status) { state.versionStatus = status; toast(t("ver.imported", { count: status.count })); }
+      break;
+    }
+    case "automation-stop": await invoke("automation_stop"); return;
+    case "automation-open": await invoke("automation_open", { url: anyScriptUrl() }); return;
+    case "step-add": {
+      const script = automation()[node.dataset.script];
+      script.steps.push({ label: "", element: "", action: script.steps.length || script.url ? "click" : "open", value: "", timeout: null });
+      state.focusAfterRender = `[data-scope="step"][data-script="${node.dataset.script}"][data-index="${script.steps.length - 1}"][data-field="label"]`;
+      markDirty(); break;
+    }
+    case "step-remove": automation()[node.dataset.script].steps.splice(indexOf(node), 1); markDirty(); break;
+    case "step-up": case "step-down": {
+      const steps = automation()[node.dataset.script].steps;
+      const i = indexOf(node); const j = name === "step-up" ? i - 1 : i + 1;
+      if (j >= 0 && j < steps.length) { [steps[i], steps[j]] = [steps[j], steps[i]]; markDirty(); }
+      break;
+    }
+    case "step-find": {
+      const script = automation()[node.dataset.script];
+      const step = script.steps[indexOf(node)];
+      const count = await runAutomation(() => invoke("automation_highlight", { url: scriptUrl(script), element: step.element }));
+      toast(count ? t("auto.found", { count }) : t("auto.notFound"), !count);
+      break;
+    }
+    case "script-test": {
+      const kind = node.dataset.script;
+      const sku = selectedSku(); const doc = selectedDoc();
+      const fields = [
+        { name: "SKU", label: "{SKU}", value: sku?.code || "", required: false },
+        { name: "Document Number", label: "{Document Number}", value: doc?.number || "", required: false },
+        { name: "Version", label: "{Version}", value: doc?.active_version || "", required: false },
+        { name: "Revision", label: "{Revision}", value: (doc?.active_version || "").split(".")[0], required: false },
+      ];
+      dialog(t("auto.testTitle"), t("auto.testText"), fields, (data) => {
+        const sample = Object.fromEntries(Object.entries(data).filter(([, value]) => value));
+        const a = automation();
+        setTimeout(() => {
+          runAutomation(() => invoke("automation_test", { kind, script: a[kind], columns: a.columns, sample }))
+            .then((result) => toast(kind === "check" ? t("auto.testCheckDone", { files: result.files.join(", "), rows: result.rows }) : t("auto.testDownloadDone", { files: result.files.join(", ") })))
+            .catch((error) => toast(error, true));
+        });
+      }); return;
+    }
     case "select-custom": state.custom = indexOf(node); state.customCaret = null; break;
     case "add-custom":
       dialog(t("custom.add"), t("custom.addText"), [{ name: "name", label: t("custom.name") }, { name: "expression", label: t("custom.expression"), placeholder: "={Batch Quantity}*5%" }], ({ name, expression }) => {
@@ -652,6 +871,8 @@ async function action(name, node) {
       catch (error) { state.batches = []; resetQueue(); throw error; }
       resetQueue(); toast(t("input.done", { count: state.batches.length })); break;
     case "preview":
+      if (state.automationRunning) throw t("auto.busy");
+      if (!(await versionGate())) break;
       state.working = true; render();
       try {
         state.preview = await invoke("preview_plan", { batches: state.batches, target: targetValue() });
@@ -915,7 +1136,7 @@ document.addEventListener("input", (event) => {
   }
   const { scope, field: key, index } = node.dataset;
   if (!scope || scope === "selection") return;
-  const target = ({ sku: selectedSku(), doc: selectedDoc(), version: selectedVersion(), family: selectedFamily(), custom: state.settings.custom_values[state.custom], sheet: selectedVersion()?.sheets[Number(index)], mapping: selectedVersion()?.mappings[Number(index)] })[scope];
+  const target = ({ sku: selectedSku(), doc: selectedDoc(), version: selectedVersion(), family: selectedFamily(), custom: state.settings.custom_values[state.custom], step: state.settings.automation?.[node.dataset.script]?.steps[Number(index)], script: state.settings.automation?.[node.dataset.script], columns: state.settings.automation?.columns, sheet: selectedVersion()?.sheets[Number(index)], mapping: selectedVersion()?.mappings[Number(index)] })[scope];
   if (!target) return;
   // Đổi sang/khỏi nguồn Custom: giá trị cũ không còn ý nghĩa.
   if (scope === "mapping" && key === "kind" && (target.kind === "custom" || node.value === "custom")) target.argument = "";
@@ -923,6 +1144,8 @@ document.addEventListener("input", (event) => {
   if (scope === "custom" && key === "expression") state.customCaret = [node.selectionStart, node.selectionEnd];
   if (key === "excluded_dates") value = value.split(/\r?\n/).map((d) => d.trim()).filter(Boolean);
   if (["months", "max_sublots"].includes(key)) value = value === "" ? null : Number(value);
+  if (scope === "step" && key === "timeout") value = value === "" ? null : Number(value);
+  if (scope === "columns" && key === "states") value = value.split(/[,;]/).map((x) => x.trim()).filter(Boolean);
   if (key === "days") value = value === "" ? null : Number(value);
   if (key === "sublot_index") value = value === "" ? null : Number(value) - 1;
   if (scope === "family" && key === "name") {
@@ -947,6 +1170,7 @@ document.addEventListener("change", (event) => {
     render();
   }
   else if (node.dataset.scope === "version" && node.dataset.field === "version") render();
+  else if (node.dataset.scope === "step" && ["action", "element"].includes(node.dataset.field)) render();
   else if (node.dataset.scope === "selection" && node.dataset.field === "insert-token") {
     const custom = state.settings.custom_values[state.custom];
     const area = $("#custom-expression");
@@ -1040,6 +1264,7 @@ async function loadSettings() {
     state.revision = saved.revision;
     state.ready = true;
     state.loadError = "";
+    await refreshVersionStatus();
   } catch (error) {
     state.ready = false;
     state.loadError = t("load.failed", { error });

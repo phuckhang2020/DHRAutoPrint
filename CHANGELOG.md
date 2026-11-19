@@ -5,6 +5,20 @@ bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-11-20
+
+### Tính năng
+
+- **Tự động hóa Windchill** trong cửa sổ riêng của app (thay Power Automate):
+  đăng nhập SSO một lần, app không lưu mật khẩu.
+- Cấu hình script dạng bảng Nhãn – Element – Loại – Giá trị; dán element từ
+  DevTools (Copy element / selector / XPath), app tự chuyển thành bộ chọn ổn
+  định, bỏ qua id sinh tự động; nút Tìm thử và Chạy thử.
+- **Cập nhật dữ liệu phiên bản** bằng script kiểm tra (tải file export
+  Excel/CSV) hoặc nạp file thủ công.
+- Trước khi in: cảnh báo tài liệu có phiên bản mới; chọn Có để tải tài liệu
+  mới và tạo version mới, chọn Không phải xác nhận lần hai.
+
 ## [0.4.0] - 2026-11-20
 
 ### Tính năng
@@ -68,7 +82,8 @@ Phiên bản phát hành đầu tiên.
 ### Đã biết
 - Chưa kiểm chứng in trên máy in vật lý.
 
-[Unreleased]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.2.0...v0.4.0
 [0.3.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.2.0...v0.4.0
 [0.2.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.1.0...v0.2.0

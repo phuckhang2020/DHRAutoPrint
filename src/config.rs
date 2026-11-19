@@ -14,6 +14,190 @@ pub struct Settings {
     /// Giá trị tùy chỉnh dùng chung cho mọi SKU (nguồn ánh xạ `custom`).
     #[serde(default)]
     pub custom_values: Vec<CustomValue>,
+    /// Script tự động hóa Windchill (kiểm tra phiên bản, tải tài liệu).
+    #[serde(default)]
+    pub automation: Automation,
+}
+
+/// Tự động hóa trình duyệt cho Windchill.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Automation {
+    /// Script kiểm tra phiên bản: phải tải về file export (Excel/CSV).
+    pub check: Script,
+    /// Script tải tài liệu mới cho một mã tài liệu.
+    pub download: Script,
+    /// Tên cột trong file export.
+    pub columns: ExportColumns,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Script {
+    /// Trang mở đầu tiên.
+    pub url: String,
+    /// "once" | "sku" | "document" (chỉ dùng cho script kiểm tra).
+    pub repeat: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Step {
+    pub label: String,
+    /// Nguyên văn element dán từ DevTools (HTML, CSS selector hoặc XPath).
+    pub element: String,
+    /// open | input | click | enter | wait | download | delay
+    pub action: String,
+    /// input/open: chữ có thể chứa biến `{SKU}`…; delay: số giây.
+    pub value: String,
+    /// Giây chờ phần tử xuất hiện (mặc định theo loại bước).
+    pub timeout: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportColumns {
+    pub number: String,
+    pub version: String,
+    pub state: String,
+    /// Trạng thái được coi là có hiệu lực (không phân biệt hoa thường).
+    pub states: Vec<String>,
+}
+
+impl Default for ExportColumns {
+    fn default() -> Self {
+        Self {
+            number: "Number".into(),
+            version: "Version".into(),
+            state: "State".into(),
+            states: vec!["Released".into()],
+        }
+    }
+}
+
+pub const STEP_ACTIONS: &[&str] = &[
+    "open", "input", "click", "enter", "wait", "download", "delay",
+];
+/// Biến dùng được trong giá trị của bước.
+pub const SCRIPT_VARIABLES: &[&str] = &["SKU", "Document Number", "Version", "Revision", "Today"];
+
+impl Step {
+    pub fn needs_element(&self) -> bool {
+        matches!(
+            self.action.as_str(),
+            "input" | "click" | "enter" | "wait" | "download"
+        )
+    }
+}
+
+impl Script {
+    pub fn is_configured(&self) -> bool {
+        !self.steps.is_empty()
+    }
+
+    fn validate(&self, name: &str, check: bool) -> Result<(), String> {
+        if !self.is_configured() {
+            return Ok(());
+        }
+        if !matches!(self.repeat.as_str(), "" | "once" | "sku" | "document") {
+            return Err(tr!(
+                "Script {name}: kiểu lặp không hợp lệ",
+                "Script {name}: invalid repeat mode"
+            ));
+        }
+        if self.url.trim().is_empty() && self.steps.first().is_none_or(|s| s.action != "open") {
+            return Err(tr!(
+                "Script {name}: cần địa chỉ trang hoặc bước đầu tiên là Mở trang",
+                "Script {name}: needs a page address or an Open page first step"
+            ));
+        }
+        for (index, step) in self.steps.iter().enumerate() {
+            let label = format!("{} «{}»", index + 1, step.label);
+            if !STEP_ACTIONS.contains(&step.action.as_str()) {
+                return Err(tr!(
+                    "Script {name}, bước {label}: loại thao tác không hợp lệ",
+                    "Script {name}, step {label}: invalid action"
+                ));
+            }
+            if step.needs_element() {
+                crate::automation::locator::compile(&step.element).map_err(|error| {
+                    tr!(
+                        "Script {name}, bước {label}: {error}",
+                        "Script {name}, step {label}: {error}"
+                    )
+                })?;
+            }
+            if step.action == "open" && step.value.trim().is_empty() {
+                return Err(tr!(
+                    "Script {name}, bước {label}: chưa nhập địa chỉ trang",
+                    "Script {name}, step {label}: no page address"
+                ));
+            }
+            if step.action == "delay"
+                && !step
+                    .value
+                    .trim()
+                    .parse::<u32>()
+                    .is_ok_and(|n| (1..=600).contains(&n))
+            {
+                return Err(tr!(
+                    "Script {name}, bước {label}: thời gian chờ phải từ 1 đến 600 giây",
+                    "Script {name}, step {label}: the delay must be 1 to 600 seconds"
+                ));
+            }
+            if step.timeout.is_some_and(|n| n == 0 || n > 1800) {
+                return Err(tr!(
+                    "Script {name}, bước {label}: thời gian chờ phần tử phải từ 1 đến 1800 giây",
+                    "Script {name}, step {label}: the element timeout must be 1 to 1800 seconds"
+                ));
+            }
+            for part in parse_expression(&step.value) {
+                if let Part::Token(token) = part
+                    && !SCRIPT_VARIABLES.iter().any(|v| same_name(v, token))
+                {
+                    return Err(tr!(
+                        "Script {name}, bước {label}: không có biến {{{token}}}",
+                        "Script {name}, step {label}: unknown variable {{{token}}}"
+                    ));
+                }
+            }
+        }
+        if check && !self.steps.iter().any(|s| s.action == "download") {
+            return Err(tr!(
+                "Script {name} cần ít nhất một bước Tải file để lấy file export",
+                "Script {name} needs at least one Download step to get the export file"
+            ));
+        }
+        if !check && !self.steps.iter().any(|s| s.action == "download") {
+            return Err(tr!(
+                "Script {name} cần một bước Tải file để tải tài liệu",
+                "Script {name} needs a Download step to get the document"
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Automation {
+    pub fn validate(&self) -> Result<(), String> {
+        self.check
+            .validate(&tr!("kiểm tra phiên bản", "version check"), true)?;
+        self.download
+            .validate(&tr!("tải tài liệu", "document download"), false)?;
+        let c = &self.columns;
+        if self.check.is_configured()
+            && [&c.number, &c.version, &c.state]
+                .iter()
+                .any(|n| n.trim().is_empty())
+        {
+            return Err(tr!(
+                "Cần tên cột Number, Version và State của file export",
+                "The Number, Version and State column names of the export file are required"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Giá trị tùy chỉnh: biểu thức có thể chứa token `{Tên}` (nguồn mặc định hoặc
@@ -488,6 +672,7 @@ impl Settings {
 
     pub fn validate_draft(&self) -> Result<(), String> {
         self.validate_custom_values()?;
+        self.automation.validate()?;
         let mut families = HashSet::new();
         for family in &self.families {
             if family.name.trim().is_empty() || !families.insert(&family.name) {
@@ -718,6 +903,62 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn validates_automation_scripts() {
+        let step = |action: &str, element: &str, value: &str| Step {
+            label: "x".into(),
+            element: element.into(),
+            action: action.into(),
+            value: value.into(),
+            timeout: None,
+        };
+        let with = |check: Vec<Step>, download: Vec<Step>| Settings {
+            automation: Automation {
+                check: Script {
+                    url: "https://example.com/app".into(),
+                    repeat: "sku".into(),
+                    steps: check,
+                },
+                download: Script {
+                    url: "https://example.com/app".into(),
+                    steps: download,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(Settings::default().validate_draft().is_ok());
+        let ok = vec![
+            step("input", r#"<input name="q">"#, "{SKU}"),
+            step("enter", "input[name=q]", ""),
+            step("delay", "", "2"),
+            step("download", "//a[text()='Export']", ""),
+        ];
+        assert!(with(ok.clone(), vec![]).validate_draft().is_ok());
+        let fails = [
+            vec![step("input", "<input>", "{SKU}"), step("download", "a", "")],
+            vec![
+                step("input", "input", "{Unknown}"),
+                step("download", "a", ""),
+            ],
+            vec![step("delay", "", "0"), step("download", "a", "")],
+            vec![step("fly", "a", ""), step("download", "a", "")],
+            vec![step("click", "a", "")],
+        ];
+        for steps in fails {
+            assert!(
+                with(steps.clone(), vec![]).validate_draft().is_err(),
+                "{steps:?}"
+            );
+        }
+        assert!(
+            with(ok, vec![step("click", "a", "")])
+                .validate_draft()
+                .is_err()
+        );
     }
 
     #[test]

@@ -649,7 +649,7 @@ dependencies = [
 
 [[package]]
 name = "dhr_auto_print"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "calamine",
  "chrono",
@@ -662,6 +662,8 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tempfile",
+ "webview2-com",
+ "windows",
  "zip",
 ]
 

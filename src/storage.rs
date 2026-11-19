@@ -3,6 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::config::Settings;
+use crate::versions::DocVersion;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct SavedSettings {
@@ -31,7 +32,9 @@ pub fn open(path: &std::path::Path) -> Result<Connection, String> {
 }
 
 fn init(db: &Connection) -> Result<(), String> {
-    db.execute_batch("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, data TEXT NOT NULL);")
+    db.execute_batch("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, data TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS doc_versions (number TEXT NOT NULL, version TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS version_meta (id INTEGER PRIMARY KEY CHECK(id = 1), fetched_at TEXT NOT NULL, source TEXT NOT NULL);")
         .map_err(|e| tr!("Không khởi tạo được cơ sở dữ liệu: {e}", "Could not initialise the database: {e}"))
 }
 
@@ -114,6 +117,85 @@ pub fn save(db: &mut Connection, value: &SavedSettings) -> Result<SavedSettings,
     })
 }
 
+/// Trạng thái dữ liệu phiên bản đã nạp.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct VersionStatus {
+    pub fetched_at: Option<String>,
+    pub source: String,
+    pub count: usize,
+}
+
+/// Thay toàn bộ dữ liệu phiên bản.
+pub fn save_versions(
+    db: &mut Connection,
+    rows: &[DocVersion],
+    fetched_at: &str,
+    source: &str,
+) -> Result<(), String> {
+    let error = |e: rusqlite::Error| {
+        tr!(
+            "Không lưu được dữ liệu phiên bản: {e}",
+            "Could not save the version data: {e}"
+        )
+    };
+    let tx = db.transaction().map_err(error)?;
+    tx.execute("DELETE FROM doc_versions", []).map_err(error)?;
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO doc_versions (number, version, revision, state) VALUES (?1, ?2, ?3, ?4)")
+            .map_err(error)?;
+        for row in rows {
+            insert
+                .execute(params![row.number, row.version, row.revision, row.state])
+                .map_err(error)?;
+        }
+    }
+    tx.execute(
+        "INSERT INTO version_meta (id, fetched_at, source) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET fetched_at=excluded.fetched_at, source=excluded.source",
+        params![fetched_at, source],
+    )
+    .map_err(error)?;
+    tx.commit().map_err(error)
+}
+
+pub fn load_versions(db: &Connection) -> Result<(Vec<DocVersion>, VersionStatus), String> {
+    let error = |e: rusqlite::Error| {
+        tr!(
+            "Không đọc được dữ liệu phiên bản: {e}",
+            "Could not read the version data: {e}"
+        )
+    };
+    let meta: Option<(String, String)> = db
+        .query_row(
+            "SELECT fetched_at, source FROM version_meta WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(error)?;
+    let mut statement = db
+        .prepare("SELECT number, version, revision, state FROM doc_versions")
+        .map_err(error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(DocVersion {
+                number: row.get(0)?,
+                version: row.get(1)?,
+                revision: row.get(2)?,
+                state: row.get(3)?,
+            })
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    let status = VersionStatus {
+        count: rows.len(),
+        fetched_at: meta.as_ref().map(|m| m.0.clone()),
+        source: meta.map(|m| m.1).unwrap_or_default(),
+    };
+    Ok((rows, status))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +209,24 @@ mod tests {
         assert_eq!(saved.revision, 1);
         assert!(save(&mut db, &first).is_err());
         assert_eq!(load(&db).unwrap().revision, 1);
+    }
+
+    #[test]
+    fn replaces_version_data() {
+        let mut db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        assert!(load_versions(&db).unwrap().1.fetched_at.is_none());
+        let row = |n: &str| DocVersion {
+            number: n.into(),
+            version: "B.1".into(),
+            revision: "B".into(),
+            state: "Released".into(),
+        };
+        save_versions(&mut db, &[row("D1"), row("D2")], "2026-11-20 08:00", "auto").unwrap();
+        save_versions(&mut db, &[row("D3")], "2026-11-20 09:00", "file").unwrap();
+        let (rows, status) = load_versions(&db).unwrap();
+        assert_eq!(rows, vec![row("D3")]);
+        assert_eq!((status.count, status.source.as_str()), (1, "file"));
+        assert_eq!(status.fetched_at.as_deref(), Some("2026-11-20 09:00"));
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "dhr_auto_print"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 build = "build.rs"
 
@@ -16,6 +16,11 @@ sha2 = "0.10"
 tauri = { version = "2", features = [] }
 tempfile = "3"
 zip = { version = "9.6", default-features = false, features = ["deflate"] }
+
+[target.'cfg(windows)'.dependencies]
+# Cùng phiên bản với WebView2 mà Tauri đang dùng (điều khiển cửa sổ Windchill).
+webview2-com = "0.39"
+windows = "0.62"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
