@@ -22,22 +22,36 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 
 | File | Vai trò |
 |---|---|
-| `src/main.rs` | Tauri commands: import, settings, `pick_template`/`template_sheets`, `list_printers`, `preview_plan(batches, target)`, `print_preview(pdf_folder)`, `set_language`. Cache bản xem trước một lần dùng. |
+| `src/main.rs` | Tauri commands: import, settings, `pick_template`/`pick_template_folder`/`template_sheets`, `read_page_setup`, `list_printers`, `preview_plan(batches, target)`, `print_preview(pdf_folder)`, `set_language`. Cache bản xem trước một lần dùng. |
 | `src/input.rs` | Đọc `.xlsx` (đúng 1 worksheet) / TSV → `Row`; `workbook_sheets()` liệt kê worksheet (bỏ chart sheet). |
 | `src/domain.rs` | Nhóm dòng theo batch (giữ thứ tự sub-batch), tính hạn dùng theo `Family`. |
 | `src/config.rs` | `Settings → Sku → Document → DocumentVersion { template, sheets, mappings, max_sublots, check_version… }`; `validate_draft`; `Mapping::migrate` chuyển cấu hình cũ khi load. |
 | `src/jobs.rs` | `prepare()` tạo `Plan` (danh sách `PrintJob` + `CellWrite`), kiểm tra coverage sub-batch, hash template. |
-| `src/excel.rs` + `src/excel.ps1` | Sao chép template sang thư mục tạm, gửi JSON cho PowerShell 5.1 điều khiển Excel. `Target = Printer{name} \| Pdf`; `Mode = Validate \| Print \| Pdf`. Script ghi kèm BOM UTF-8. |
+| `src/excel.rs` + `src/excel.ps1` (+ `src/page_setup.ps1` đọc thiết lập trang) | Sao chép template sang thư mục tạm, gửi JSON cho PowerShell 5.1 điều khiển Excel. `Target = Printer{name} \| Pdf`; `Mode = Validate \| Print \| Pdf`. Script ghi kèm BOM UTF-8. |
 | `src/storage.rs` | SQLite: cấu hình JSON + revision chống ghi đè. |
 | `src/i18n.rs` | `tr!("VI", "EN", args)` cho mọi thông báo backend; `set_english`. |
 | `web/app.js`, `web/i18n.js`, `web/index.html` | UI thuần JS (render bằng template string, luôn `e()`/`escapeHtml`), chuỗi giao diện qua `t(key)`; từ điển `[vi, en]` trong `i18n.js`. |
 
-## Mô hình dữ liệu ánh xạ (12 nguồn)
+## Mô hình dữ liệu ánh xạ (13 nguồn)
 
 `text`, `number` (giá trị cố định ở `argument`), `batch`, `sub_batch` (Sub
 Batch Number đầy đủ), `sub_batch_text` (hậu tố sau `<batch>-`), `mixing_batch`
 (Mixing Lot), `batch_quantity`, `sub_batch_quantity`, `issue_date`,
-`manufacturing_date` (Planned Date), `expiry_date`, `formula` (bắt đầu `=`).
+`manufacturing_date` (Planned Date), `expiry_date`, `formula` (bắt đầu `=`),
+`custom` (`argument` = tên trong `Settings.custom_values`).
+`Mapping.cell` nhận ô `A1` hoặc vùng `A1:D3` (`parse_target`, tối đa
+`MAX_RANGE_CELLS`, không chồng lấn); `excel.ps1` ghi từng ô của vùng, công thức
+fill qua `FormulaR1C1` của ô đầu. Giá trị tùy chỉnh: token `{Tên}`
+(`TOKEN_SOURCES` trong `config.rs` ↔ `tokenSources` trong `app.js`); bắt đầu
+`=` → `jobs.rs` thay token bằng literal Excel (`DATE(y,m,d)`, chuỗi `"..."`),
+ngược lại là text ghép. Custom dùng sub-batch cần `sublot_index`
+(`Settings::needs_sublot` ↔ `needsSublot`).
+
+Thiết lập trang: `PrintSheet.page: Option<PageSetup>` (`config.rs`, `serde(default)`)
+→ `PrintJob.pages` → `Set-PageSetup` trong `excel.ps1` áp lên bản sao sau khi
+ghi ô (Fit 1 trang ngang + ngắt dòng thủ công đã kiểm chứng Excel giữ ngắt).
+`page_setup.ps1` chỉ lấy ngắt thủ công (`xlPageBreakManual`) và không đọc khổ
+giấy (Excel trả khổ mặc định của máy in). JS: `parsePageSetup`/`pageSummary`.
 Ba nguồn `sub_batch*` cần `sublot_index` (lưu từ 0, UI hiển thị từ 1); sub-batch
 không tồn tại → ô bị xóa trống. `default_value` chỉ còn để đọc cấu hình cũ.
 
@@ -71,6 +85,7 @@ hoặc commit message. Có thể dùng chúng trên máy để kiểm thử th�
 
 ## Việc còn mở
 
-- Chưa kiểm chứng in trên máy in vật lý (máy phát triển chỉ có máy in ảo).
 - Cần người dùng thử tay toàn bộ giao diện song ngữ, tính năng sao chép ánh xạ và
-  Nhân bản SKU / Sao chép tài liệu (`cloneDocument` trong `web/app.js`).
+  Nhân bản SKU / Sao chép tài liệu (`cloneDocument` trong `web/app.js`), và
+  các tính năng v0.3.0 (đã test OK) và v0.4.0: Thiết lập trang in, Đọc thiết lập
+  trang từ file.

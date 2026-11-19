@@ -50,11 +50,24 @@ mã nguồn cần đóng ứng dụng và build lại.
    đầu bằng document number và dấu `_` (vd `D0000000001_Assembly.xlsx`).
    Ứng dụng đọc danh sách worksheet để chọn từ danh sách; có thể bỏ qua các
    sheet "Revision History". Tùy chọn kiểm tra version: chỉ định worksheet/ô
-   chứa tên version cần khớp chính xác.
+   chứa tên version cần khớp chính xác. Khi các template của một SKU nằm
+   chung thư mục và thư mục đó đổi chỗ, dùng **Đổi thư mục template** ở SKU:
+   chọn thư mục mới, mọi tài liệu/version có file cùng tên được chuyển sang;
+   file không tìm thấy giữ đường dẫn cũ và được liệt kê.
 5. **Worksheet cần in:** chọn các sheet sẽ in. Nếu một sheet chỉ dùng cho một
    sub-batch, nhập thứ tự sub-batch (từ 1) và **Số lượng sub-batch** tối đa.
-6. **Ánh xạ:** mỗi dòng là một ô cần điền, gồm worksheet, ô, nguồn dữ liệu và
-   giá trị (nếu có):
+   Nút **Thiết lập** ở cột **Trang in** lưu thiết lập trang trong cấu hình (vùng in, hướng giấy, khổ
+   giấy, Fit theo số trang hoặc tỉ lệ %, ngắt trang trước dòng/cột). Thiết lập
+   được áp lên bản sao trước khi xem trước, in hoặc xuất PDF, nên in giống nhau
+   trên mọi máy mà không phải sửa template. Nếu ngắt trang bị nhảy giữa các máy
+   (template để tỉ lệ 100%), chọn **Fit theo số trang** với 1 trang ngang; có
+   thể kèm ngắt dòng thủ công. **Đọc thiết lập trang từ file…** lấy thiết lập
+   từ template hoặc từ một bản đã chỉnh tay (không đọc khổ giấy).
+6. **Ánh xạ:** mỗi dòng là một ô (`A1`) hoặc một vùng ô (`A1:D3`) cần điền,
+   gồm worksheet, ô/vùng, nguồn dữ liệu và giá trị (nếu có). Mọi ô trong vùng
+   nhận cùng giá trị; công thức được điền như kéo fill trong Excel (tham chiếu
+   tương đối tự dịch, tham chiếu có `$` giữ nguyên). Mỗi vùng tối đa 5.000 ô và
+   các vùng không được chồng lấn.
 
    | Nguồn | Giá trị ghi vào ô |
    |---|---|
@@ -68,8 +81,9 @@ mã nguồn cần đóng ứng dụng và build lại.
    | Issue Date | Ngày in |
    | Manufacturing Date / Expiry Date | Ngày sản xuất (`Planned Date`) / hạn dùng theo family |
    | Formulas | Công thức Excel, bắt đầu bằng `=` |
+   | Custom | Giá trị tùy chỉnh (xem bên dưới) |
 
-   Các nguồn Sub-Batch cần thứ tự sub-batch. Với các worksheet cùng format
+   Các nguồn Sub-Batch (và Custom dùng sub-batch) cần thứ tự sub-batch. Với các worksheet cùng format
    (vd mỗi sheet là một sub-batch), cấu hình ánh xạ cho một sheet rồi dùng
    **Sao chép ánh xạ sang worksheet khác**.
 7. **Dùng lại cấu hình:** khi SKU hoặc tài liệu mới có template giống cái đã
@@ -79,7 +93,14 @@ mã nguồn cần đóng ứng dụng và build lại.
    tài liệu cũ trong đường dẫn template được thay bằng mã mới, và có thể tìm/thay
    thêm một chuỗi trong đường dẫn (vd tên thư mục). Nếu tên file template không
    khớp mã tài liệu, ứng dụng hiện cảnh báo để bạn chọn lại template.
-8. Nhấn **Lưu cấu hình**.
+8. **Giá trị tùy chỉnh:** tab **Giá trị tùy chỉnh** chứa các giá trị dùng chung
+   cho mọi SKU, chọn bằng nguồn **Custom** khi ánh xạ. Biểu thức dùng `{Tên}` để
+   lấy giá trị mặc định (`{Batch Quantity}`, `{Expiry Date}`…) hoặc giá trị tùy
+   chỉnh khác:
+   - Bắt đầu bằng `=` là công thức Excel; giá trị được thay vào rồi Excel tự
+     tính, vd `={Batch Quantity}*5%` hoặc `=IF($C$1="A","Y","N")`.
+   - Không có `=` là text ghép chuỗi, vd `{Batch}-{Mixing Batch}`.
+9. Nhấn **Lưu cấu hình**.
 
 ## Nhập dữ liệu và in
 

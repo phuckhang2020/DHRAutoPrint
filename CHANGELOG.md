@@ -5,6 +5,35 @@ bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-20
+
+### Tính năng
+
+- **Thiết lập trang in trong cấu hình** cho từng worksheet cần in: vùng in,
+  hướng giấy, khổ giấy, Fit theo số trang hoặc tỉ lệ %, ngắt trang thủ công
+  trước dòng/cột; có thể áp dụng giống cho các worksheet khác. Thiết lập được
+  áp lên bản sao trước khi xem trước/in/xuất PDF, giúp ngắt trang không bị
+  nhảy giữa các máy.
+- **Đọc thiết lập trang từ file** (template hoặc bản đã chỉnh tay).
+
+## [0.3.0] - 2026-11-20
+
+Không phát hành riêng; các thay đổi được phát hành cùng 0.4.0.
+
+### Tính năng
+
+- **Đổi thư mục template** cho cả SKU: chọn thư mục mới, mọi tài liệu/version
+  có file cùng tên được chuyển sang; file không tìm thấy được liệt kê.
+- **Ánh xạ theo vùng ô** (vd `A1:D3`): mọi ô trong vùng nhận cùng giá trị;
+  công thức điền như kéo fill trong Excel; ô gộp trong vùng chỉ ghi một lần;
+  báo lỗi khi các vùng chồng lấn.
+- **Giá trị tùy chỉnh** dùng chung (nguồn **Custom**): tạo từ giá trị mặc định
+  bằng token `{Tên}` hoặc công thức Excel bất kỳ; có thể lồng nhau.
+
+### Thay đổi
+
+- Đã kiểm chứng in trên máy in vật lý.
+
 ## [0.2.0] - 2026-11-17
 
 ### Tính năng
@@ -39,6 +68,8 @@ Phiên bản phát hành đầu tiên.
 ### Đã biết
 - Chưa kiểm chứng in trên máy in vật lý.
 
-[Unreleased]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.2.0...v0.4.0
+[0.3.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.2.0...v0.4.0
 [0.2.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/phuckhang2020/DHRAutoPrint/releases/tag/v0.1.0

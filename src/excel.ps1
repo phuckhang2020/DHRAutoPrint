@@ -7,6 +7,63 @@ $book = $null
 $script:english = $false
 # Chọn thông báo theo ngôn ngữ giao diện (lang = 'vi' | 'en').
 function T([string]$vi, [string]$en) { if ($script:english) { $en } else { $vi } }
+# Ghi một giá trị vào một ô theo kiểu dữ liệu của lệnh ghi.
+function Set-CellValue($cell, $write) {
+    switch ([string]$write.kind) {
+        'text' {
+            $value = "'" + [string]$write.value
+            $null = $cell.GetType().InvokeMember('Value2', [System.Reflection.BindingFlags]::SetProperty, $null, $cell, @($value))
+        }
+        'number' {
+            $value = [double]::Parse([string]$write.value, [System.Globalization.CultureInfo]::InvariantCulture)
+            $null = $cell.GetType().InvokeMember('Value2', [System.Reflection.BindingFlags]::SetProperty, $null, $cell, @($value))
+        }
+        'date' {
+            $date = [datetime]::ParseExact([string]$write.value, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
+            $null = $cell.GetType().InvokeMember('Value2', [System.Reflection.BindingFlags]::SetProperty, $null, $cell, @($date.ToOADate()))
+            $cell.NumberFormat = [string]$write.format
+        }
+        'formula' { $cell.Formula = [string]$write.value }
+        'clear' { [void]$cell.ClearContents() }
+        default { throw (T "Loại dữ liệu không hợp lệ: $($write.kind)" "Invalid data type: $($write.kind)") }
+    }
+}
+# Áp thiết lập trang đã lưu trong cấu hình lên worksheet của bản sao.
+function Set-PageSetup($ws, $setup) {
+    $papers = @{ a4 = 9; a3 = 8; a5 = 11; letter = 1; legal = 5 }
+    $ps = $ws.PageSetup
+    $communication = $true
+    try { $excel.PrintCommunication = $false } catch { $communication = $false }
+    try {
+        if (-not [string]::IsNullOrWhiteSpace([string]$setup.print_area)) { $ps.PrintArea = [string]$setup.print_area }
+        switch ([string]$setup.orientation) {
+            'portrait' { $ps.Orientation = 1 }
+            'landscape' { $ps.Orientation = 2 }
+        }
+        if (-not [string]::IsNullOrWhiteSpace([string]$setup.paper)) {
+            try { $ps.PaperSize = $papers[[string]$setup.paper] }
+            catch { throw (T "Máy in không hỗ trợ khổ giấy $($setup.paper)." "The printer does not support paper size $($setup.paper).") }
+        }
+        switch ([string]$setup.fit) {
+            'scale' { $ps.Zoom = [int]$setup.scale }
+            'pages' {
+                $ps.Zoom = $false
+                if ($null -ne $setup.fit_wide) { $ps.FitToPagesWide = [int]$setup.fit_wide } else { $ps.FitToPagesWide = $false }
+                if ($null -ne $setup.fit_tall) { $ps.FitToPagesTall = [int]$setup.fit_tall } else { $ps.FitToPagesTall = $false }
+            }
+        }
+    } finally {
+        if ($communication) { $excel.PrintCommunication = $true }
+    }
+    $rows = @($setup.row_breaks | Where-Object { $null -ne $_ })
+    $columns = @($setup.col_breaks | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
+    if ($rows.Count -or $columns.Count) {
+        # Thay toàn bộ ngắt trang thủ công của template bằng ngắt trang trong cấu hình.
+        $ws.ResetAllPageBreaks()
+        foreach ($row in $rows) { [void]$ws.HPageBreaks.Add($ws.Range("A$([int]$row)")) }
+        foreach ($column in $columns) { [void]$ws.VPageBreaks.Add($ws.Range("$(([string]$column).Trim())1")) }
+    }
+}
 try {
     $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
     $script:english = $request.lang -eq 'en'
@@ -99,28 +156,30 @@ try {
         $targets = @{}
         foreach ($write in $job.writes) {
             $result.current = "$($job.batch) / $($job.document) / $($write.sheet)!$($write.cell)"
-            $cell = $book.Worksheets.Item([string]$write.sheet).Range([string]$write.cell).MergeArea.Cells.Item(1, 1)
-            $key = "$($write.sheet)!$($cell.Address($false, $false))"
-            if ($targets.ContainsKey($key)) { throw (T "Nhiều ánh xạ cùng ô gộp $key." "Several mappings target merged cell $key.") }
-            $targets[$key] = $true
-            switch ($write.kind) {
-                'text' {
-                    $value = "'" + [string]$write.value
-                    $null = $cell.GetType().InvokeMember('Value2', [System.Reflection.BindingFlags]::SetProperty, $null, $cell, @($value))
+            # Ô đơn hoặc vùng (A1:D3): ghi vào ô đầu của từng vùng gộp, mỗi vùng gộp một lần.
+            $range = $book.Worksheets.Item([string]$write.sheet).Range([string]$write.cell)
+            $seen = @{}
+            $r1c1 = $null
+            foreach ($item in $range.Cells) {
+                $cell = $item.MergeArea.Cells.Item(1, 1)
+                $key = "$($write.sheet)!$($cell.Address($false, $false))"
+                if ($seen.ContainsKey($key)) { continue }
+                $seen[$key] = $true
+                if ($targets.ContainsKey($key)) { throw (T "Nhiều ánh xạ cùng ô $key (ô gộp hoặc vùng chồng lấn)." "Several mappings target cell $key (merged cell or overlapping range).") }
+                $targets[$key] = $true
+                if ($write.kind -eq 'formula' -and $null -ne $r1c1) {
+                    # Giống kéo fill: dùng công thức R1C1 của ô đầu để tham chiếu tương đối tự dịch.
+                    $cell.FormulaR1C1 = $r1c1
+                    continue
                 }
-                'number' {
-                    $value = [double]::Parse([string]$write.value, [System.Globalization.CultureInfo]::InvariantCulture)
-                    $null = $cell.GetType().InvokeMember('Value2', [System.Reflection.BindingFlags]::SetProperty, $null, $cell, @($value))
-                }
-                'date' {
-                    $date = [datetime]::ParseExact([string]$write.value, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
-                    $null = $cell.GetType().InvokeMember('Value2', [System.Reflection.BindingFlags]::SetProperty, $null, $cell, @($date.ToOADate()))
-                    $cell.NumberFormat = [string]$write.format
-                }
-                'formula' { $cell.Formula = [string]$write.value }
-                'clear' { [void]$cell.ClearContents() }
-                default { throw (T "Loại dữ liệu không hợp lệ: $($write.kind)" "Invalid data type: $($write.kind)") }
+                Set-CellValue $cell $write
+                if ($write.kind -eq 'formula') { $r1c1 = [string]$cell.FormulaR1C1 }
             }
+        }
+        foreach ($page in @($job.pages)) {
+            if ($null -eq $page) { continue }
+            $result.current = "$($job.batch) / $($job.document) / $($page.sheet) / " + (T 'thiết lập trang' 'page setup')
+            Set-PageSetup $book.Worksheets.Item([string]$page.sheet) $page.setup
         }
         [void]$book.Save()
         [void]$book.Close($false)

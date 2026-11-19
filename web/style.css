@@ -111,7 +111,7 @@ td strong { font-weight: 700; }
 td small { display: block; color: var(--muted); margin-top: 4px; }
 td input, td select { min-width: 110px; min-height: 34px; padding: 7px 8px; font-size: 12px; }
 td input.short { min-width: 68px; width: 75px; }
-.empty { text-align: center; padding: 36px 12px; color: var(--muted); }
+td input.cell-range { min-width: 96px; width: 112px; }.empty { text-align: center; padding: 36px 12px; color: var(--muted); }
 .empty .empty-icon { width: 46px; height: 46px; border-radius: 14px; background: var(--accent-soft); color: var(--accent); display: grid; place-items: center; margin: 0 auto 13px; font-size: 22px; }
 .empty strong { color: var(--ink); display: block; margin-bottom: 7px; }
 .empty p { font-size: 12px; line-height: 1.5; }

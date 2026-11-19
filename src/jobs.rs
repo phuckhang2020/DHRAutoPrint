@@ -6,7 +6,7 @@ use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::{DocumentVersion, Settings, is_sublot_kind};
+use crate::config::{DocumentVersion, PageSetup, Part, Settings, parse_expression, token_kind};
 use crate::domain::{Batch, Family, Row, expiration_date, group_rows};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -16,6 +16,13 @@ pub struct CellWrite {
     pub kind: String,
     pub value: String,
     pub format: String,
+}
+
+/// Thiết lập trang cần áp cho một worksheet được in.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SheetPage {
+    pub sheet: String,
+    pub setup: PageSetup,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -31,6 +38,7 @@ pub struct PrintJob {
     pub version_sheet: String,
     pub version_cell: String,
     pub sheets: Vec<String>,
+    pub pages: Vec<SheetPage>,
     pub writes: Vec<CellWrite>,
 }
 
@@ -157,6 +165,177 @@ fn number(value: &str) -> Result<String, String> {
         ));
     }
     Ok(value.trim().to_owned())
+}
+
+/// Giá trị của một nguồn mặc định.
+enum Resolved {
+    Text(String),
+    Number(String),
+    Date(NaiveDate),
+    /// Sub-batch không tồn tại: ô được xóa trống.
+    Missing,
+}
+
+fn source_value(
+    kind: &str,
+    batch: &Batch,
+    index: usize,
+    family: &Family,
+    today: NaiveDate,
+) -> Result<Resolved, String> {
+    let first = &batch.rows[0];
+    Ok(match kind {
+        "batch" => Resolved::Text(batch.number.clone()),
+        "mixing_batch" => Resolved::Text(input_value(first, "Mixing Lot", false)?.to_string()),
+        "batch_quantity" => Resolved::Number(number(input_value(first, "Batch quantity", true)?)?),
+        "sub_batch" | "sub_batch_text" | "sub_batch_quantity" => {
+            let Some(row) = batch.rows.get(index) else {
+                return Ok(Resolved::Missing);
+            };
+            match kind {
+                "sub_batch" => {
+                    Resolved::Text(input_value(row, "Sub Batch Number", false)?.to_string())
+                }
+                "sub_batch_quantity" => {
+                    Resolved::Number(number(input_value(row, "Sub Batch Quantity", true)?)?)
+                }
+                _ => {
+                    let raw = input_value(row, "Sub Batch Number", false)?;
+                    let prefix = format!("{}-", batch.number);
+                    let suffix = raw
+                        .strip_prefix(&prefix)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            tr!(
+                                "Sub Batch Number {raw} không có dạng {}-...",
+                                "Sub Batch Number {raw} is not in the form {}-...",
+                                batch.number
+                            )
+                        })?;
+                    Resolved::Text(suffix.to_string())
+                }
+            }
+        }
+        "manufacturing_date" => Resolved::Date(date_value(first, family)?),
+        "expiry_date" => Resolved::Date(expiration_date(date_value(first, family)?, family)?),
+        "issue_date" => Resolved::Date(today),
+        _ => {
+            return Err(tr!(
+                "Loại ánh xạ {} không hợp lệ",
+                "Invalid mapping type {}",
+                kind
+            ));
+        }
+    })
+}
+
+fn excel_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+/// Dạng literal trong công thức Excel.
+fn formula_literal(value: Resolved) -> String {
+    match value {
+        Resolved::Text(text) => excel_string(&text),
+        Resolved::Number(n) if n.starts_with('-') => format!("({n})"),
+        Resolved::Number(n) => n,
+        Resolved::Date(d) => format!("DATE({})", d.format("%Y,%-m,%-d")),
+        Resolved::Missing => "\"\"".into(),
+    }
+}
+
+/// Dạng chữ khi ghép vào giá trị tùy chỉnh dạng text.
+fn text_literal(value: Resolved, family: &Family) -> String {
+    match value {
+        Resolved::Text(text) | Resolved::Number(text) => text,
+        Resolved::Date(d) => {
+            let format = match family.date_format.as_str() {
+                "dd/mm/yyyy" => "%d/%m/%Y",
+                "mm/dd/yyyy" => "%m/%d/%Y",
+                _ => "%Y-%m-%d",
+            };
+            d.format(format).to_string()
+        }
+        Resolved::Missing => String::new(),
+    }
+}
+
+struct CustomContext<'a> {
+    settings: &'a Settings,
+    batch: &'a Batch,
+    index: usize,
+    family: &'a Family,
+    today: NaiveDate,
+}
+
+impl CustomContext<'_> {
+    /// Thay token `{Tên}` trong biểu thức (đã bỏ dấu `=` nếu là công thức).
+    fn expand(&self, expression: &str, formula: bool, depth: usize) -> Result<String, String> {
+        if depth > 32 {
+            return Err(tr!(
+                "Giá trị tùy chỉnh lồng nhau quá sâu hoặc tham chiếu vòng lặp",
+                "Custom values are nested too deeply or circular"
+            ));
+        }
+        let mut out = String::new();
+        for part in parse_expression(expression) {
+            match part {
+                Part::Literal(text) => out.push_str(text),
+                Part::Token(token) => {
+                    if let Some(kind) = token_kind(token) {
+                        let value =
+                            source_value(kind, self.batch, self.index, self.family, self.today)?;
+                        out.push_str(&if formula {
+                            formula_literal(value)
+                        } else {
+                            text_literal(value, self.family)
+                        });
+                        continue;
+                    }
+                    let custom = self.settings.custom(token).ok_or_else(|| {
+                        tr!(
+                            "Không có giá trị tùy chỉnh {token}",
+                            "Custom value {token} does not exist"
+                        )
+                    })?;
+                    let inner = custom.expression.trim();
+                    match (formula, inner.strip_prefix('=')) {
+                        (true, Some(body)) => {
+                            out.push('(');
+                            out.push_str(&self.expand(body, true, depth + 1)?);
+                            out.push(')');
+                        }
+                        (true, None) => {
+                            out.push_str(&excel_string(&self.expand(inner, false, depth + 1)?))
+                        }
+                        (false, Some(_)) => {
+                            return Err(tr!(
+                                "Giá trị tùy chỉnh dạng text không dùng được công thức {token}",
+                                "A text custom value cannot use formula {token}"
+                            ));
+                        }
+                        (false, None) => out.push_str(&self.expand(inner, false, depth + 1)?),
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Trả (kiểu ghi, giá trị) cho ánh xạ `custom`.
+    fn resolve(&self, name: &str) -> Result<(&'static str, String), String> {
+        let custom = self.settings.custom(name).ok_or_else(|| {
+            tr!(
+                "Không có giá trị tùy chỉnh {name}",
+                "Custom value {name} does not exist"
+            )
+        })?;
+        let expression = custom.expression.trim();
+        Ok(match expression.strip_prefix('=') {
+            Some(body) => ("formula", format!("={}", self.expand(body, true, 0)?)),
+            None => ("text", self.expand(expression, false, 0)?),
+        })
+    }
 }
 
 pub fn file_hash(path: &Path) -> Result<String, String> {
@@ -313,7 +492,7 @@ pub fn prepare(
                         batch.rows.len()
                     )));
                 }
-            } else if v.mappings.iter().any(|m| is_sublot_kind(&m.kind))
+            } else if v.mappings.iter().any(|m| settings.needs_sublot(m))
                 || v.sheets.iter().any(|s| s.sublot_index.is_some())
             {
                 return Err(context(tr!(
@@ -335,7 +514,7 @@ pub fn prepare(
                 if let Some(index) = sheet.sublot_index
                     && v.mappings.iter().any(|m| {
                         m.sheet == sheet.name
-                            && is_sublot_kind(&m.kind)
+                            && settings.needs_sublot(m)
                             && m.sublot_index != Some(index)
                     })
                 {
@@ -359,11 +538,20 @@ pub fn prepare(
                     }
                 }
             }
-            let sheets: Vec<_> = v
+            let printed: Vec<_> = v
                 .sheets
                 .iter()
                 .filter(|s| s.sublot_index.is_none_or(|i| i < batch.rows.len()))
-                .map(|s| s.name.clone())
+                .collect();
+            let sheets: Vec<_> = printed.iter().map(|s| s.name.clone()).collect();
+            let pages: Vec<_> = printed
+                .iter()
+                .filter_map(|s| {
+                    s.page.as_ref().map(|setup| SheetPage {
+                        sheet: s.name.clone(),
+                        setup: setup.clone(),
+                    })
+                })
                 .collect();
             if sheets.is_empty() {
                 return Err(context(tr!(
@@ -371,9 +559,9 @@ pub fn prepare(
                     "No suitable worksheets to print"
                 )));
             }
-            let mut coverage: BTreeMap<(&str, &str), BTreeSet<usize>> = BTreeMap::new();
+            let mut coverage: BTreeMap<(&str, String), BTreeSet<usize>> = BTreeMap::new();
             for m in &v.mappings {
-                if is_sublot_kind(&m.kind) {
+                if settings.needs_sublot(m) {
                     let index = m.sublot_index.ok_or_else(|| {
                         context(tr!(
                             "Ô {} thiếu thứ tự sub-batch",
@@ -388,7 +576,12 @@ pub fn prepare(
                             m.cell
                         )));
                     }
-                    let indices = coverage.entry((&m.kind, &m.argument)).or_default();
+                    let key = if m.kind == "custom" {
+                        m.argument.trim().to_lowercase()
+                    } else {
+                        m.argument.clone()
+                    };
+                    let indices = coverage.entry((&m.kind, key)).or_default();
                     if v.sheets.iter().any(|sheet| sheet.name == m.sheet) {
                         indices.insert(index);
                     }
@@ -415,72 +608,19 @@ pub fn prepare(
                     continue;
                 }
                 let index = m.sublot_index.unwrap_or(0);
-                let sub = batch.rows.get(index);
                 let (kind, value) = match m.kind.as_str() {
-                    "batch" => ("text", batch.number.clone()),
-                    "mixing_batch" => (
-                        "text",
-                        input_value(&batch.rows[0], "Mixing Lot", false)
-                            .map_err(&context)?
-                            .to_string(),
-                    ),
-                    "batch_quantity" => (
-                        "number",
-                        number(
-                            input_value(&batch.rows[0], "Batch quantity", true)
-                                .map_err(&context)?,
-                        )
-                        .map_err(&context)?,
-                    ),
-                    "sub_batch" | "sub_batch_text" | "sub_batch_quantity" => match sub {
-                        Some(row) => match m.kind.as_str() {
-                            "sub_batch" => (
-                                "text",
-                                input_value(row, "Sub Batch Number", false)
-                                    .map_err(&context)?
-                                    .to_string(),
-                            ),
-                            "sub_batch_quantity" => (
-                                "number",
-                                number(
-                                    input_value(row, "Sub Batch Quantity", true)
-                                        .map_err(&context)?,
-                                )
-                                .map_err(&context)?,
-                            ),
-                            _ => {
-                                let raw = input_value(row, "Sub Batch Number", false)
-                                    .map_err(&context)?;
-                                let prefix = format!("{}-", batch.number);
-                                let suffix = raw
-                                    .strip_prefix(&prefix)
-                                    .filter(|s| !s.is_empty())
-                                    .ok_or_else(|| {
-                                        context(tr!(
-                                            "Sub Batch Number {raw} không có dạng {}-...",
-                                            "Sub Batch Number {raw} is not in the form {}-...",
-                                            batch.number
-                                        ))
-                                    })?;
-                                ("text", suffix.to_string())
-                            }
-                        },
-                        None => ("clear", String::new()),
-                    },
-                    "manufacturing_date" => (
-                        "date",
-                        date_value(&batch.rows[0], family)
-                            .map_err(&context)?
-                            .to_string(),
-                    ),
-                    "expiry_date" => {
-                        let date = date_value(&batch.rows[0], family).map_err(&context)?;
-                        (
-                            "date",
-                            expiration_date(date, family).map_err(&context)?.to_string(),
-                        )
+                    _ if settings.needs_sublot(m) && index >= batch.rows.len() => {
+                        ("clear", String::new())
                     }
-                    "issue_date" => ("date", today.to_string()),
+                    "custom" => CustomContext {
+                        settings,
+                        batch,
+                        index,
+                        family,
+                        today,
+                    }
+                    .resolve(&m.argument)
+                    .map_err(|error| context(format!("{}!{}: {error}", m.sheet, m.cell)))?,
                     "text" | "number" => {
                         if m.argument.trim().is_empty() {
                             return Err(context(tr!(
@@ -497,12 +637,13 @@ pub fn prepare(
                         }
                     }
                     "formula" => ("formula", m.argument.clone()),
-                    _ => {
-                        return Err(context(tr!(
-                            "Loại ánh xạ {} không hợp lệ",
-                            "Invalid mapping type {}",
-                            m.kind
-                        )));
+                    other => {
+                        match source_value(other, batch, index, family, today).map_err(&context)? {
+                            Resolved::Text(text) => ("text", text),
+                            Resolved::Number(n) => ("number", n),
+                            Resolved::Date(d) => ("date", d.to_string()),
+                            Resolved::Missing => ("clear", String::new()),
+                        }
                     }
                 };
                 writes.push(CellWrite {
@@ -525,6 +666,7 @@ pub fn prepare(
                 version_sheet: v.version_sheet.clone(),
                 version_cell: v.version_cell.clone(),
                 sheets,
+                pages,
                 writes,
             });
         }
@@ -608,6 +750,11 @@ mod tests {
                         sheets: vec![PrintSheet {
                             name: "Sheet1".into(),
                             sublot_index: None,
+                            page: Some(PageSetup {
+                                fit: "pages".into(),
+                                fit_wide: Some(1),
+                                ..Default::default()
+                            }),
                         }],
                         mappings: vec![
                             map("A1", "batch", "", None),
@@ -625,12 +772,32 @@ mod tests {
                             map("D1", "sub_batch_quantity", "", Some(0)),
                             map("D2", "sub_batch_quantity", "", Some(1)),
                             map("D3", "sub_batch_quantity", "", Some(2)),
+                            map("E1", "custom", "Buffer", None),
+                            map("E2", "custom", "label", Some(1)),
+                            map("E3", "custom", "Label", Some(2)),
+                            map("E4", "custom", "Nested", Some(0)),
+                            map("E6", "custom", "Label", Some(0)),
+                            map("E7", "custom", "Nested", Some(1)),
+                            map("E5", "custom", "Dates", None),
+                            map("F1:G3", "formula", "=B1", None),
                         ],
                         ..Default::default()
                     }],
                     ..Default::default()
                 }],
             }],
+            custom_values: [
+                ("Buffer", "={Batch Quantity}*5%"),
+                ("Label", "{Batch}/{Sub-Batch (text)} \"{Mixing Batch}\""),
+                ("Nested", "=IF($C$1=\"A\",{Buffer},{Label})"),
+                ("Dates", "={Issue Date}+1"),
+            ]
+            .into_iter()
+            .map(|(name, expression)| crate::config::CustomValue {
+                name: name.into(),
+                expression: expression.into(),
+            })
+            .collect(),
         };
         let row = |sub: &str, quantity: &str| -> Row {
             [
@@ -647,11 +814,8 @@ mod tests {
         };
         let batches = group_rows(vec![row("B-BA", "120"), row("B-BB", "80")]).unwrap();
         let today = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        assert!(
-            prepare(&config, 1, &batches, today)
-                .unwrap_err()
-                .contains("Sheet1!A6 chưa có giá trị")
-        );
+        let error = prepare(&config, 1, &batches, today).unwrap_err();
+        assert!(error.contains("Sheet1!A6 chưa có giá trị"), "{error}");
         let mut config = config;
         let mappings = &mut config.skus[0].documents[0].versions[0].mappings;
         mappings
@@ -688,5 +852,18 @@ mod tests {
         assert_eq!(value("B3"), pair("clear", ""));
         assert_eq!(value("C3"), pair("clear", ""));
         assert_eq!(value("D3"), pair("clear", ""));
+        assert_eq!(value("E1"), pair("formula", "=200*5%"));
+        assert_eq!(value("E2"), pair("text", "B/BB \"M01\""));
+        assert_eq!(value("E3"), pair("clear", ""));
+        assert_eq!(
+            value("E4"),
+            pair("formula", "=IF($C$1=\"A\",(200*5%),\"B/BA \"\"M01\"\"\")")
+        );
+        assert_eq!(value("E5"), pair("formula", "=DATE(2026,1,1)+1"));
+        assert_eq!(value("E6"), pair("text", "B/BA \"M01\""));
+        assert_eq!(value("F1:G3"), pair("formula", "=B1"));
+        assert_eq!(plan.jobs[0].pages.len(), 1);
+        assert_eq!(plan.jobs[0].pages[0].sheet, "Sheet1");
+        assert_eq!(plan.jobs[0].pages[0].setup.fit_wide, Some(1));
     }
 }

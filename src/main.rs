@@ -128,9 +128,65 @@ fn pick_template() -> Result<Option<PickedTemplate>, String> {
     }))
 }
 
+#[derive(Serialize)]
+struct PickedFolder {
+    path: String,
+    files: Vec<String>,
+}
+
+/// Chọn thư mục template mới; trả danh sách file .xlsx (không đệ quy, bỏ file tạm `~$`).
+#[tauri::command(async)]
+fn pick_template_folder() -> Result<Option<PickedFolder>, String> {
+    let Some(path) = rfd::FileDialog::new().pick_folder() else {
+        return Ok(None);
+    };
+    let entries = std::fs::read_dir(&path).map_err(|e| {
+        tr!(
+            "Không đọc được thư mục {}: {e}",
+            "Could not read folder {}: {e}",
+            path.display()
+        )
+    })?;
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let is_xlsx = std::path::Path::new(&name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("xlsx"));
+        if is_xlsx && !name.starts_with("~$") && entry.path().is_file() {
+            files.push(name);
+        }
+    }
+    Ok(Some(PickedFolder {
+        path: path.to_string_lossy().into_owned(),
+        files,
+    }))
+}
+
 #[tauri::command(async)]
 fn template_sheets(path: String) -> Result<Vec<String>, String> {
     input::workbook_sheets(std::path::Path::new(&path))
+}
+
+/// Đọc thiết lập trang từ template (path) hoặc từ file người dùng chọn (path = None).
+#[tauri::command(async)]
+fn read_page_setup(
+    state: tauri::State<'_, AppState>,
+    path: Option<String>,
+    sheets: Vec<String>,
+) -> Result<Option<excel::PageSetupResult>, String> {
+    let path = match path.filter(|p| !p.trim().is_empty()) {
+        Some(path) => std::path::PathBuf::from(path),
+        None => match rfd::FileDialog::new()
+            .add_filter("Excel", &["xlsx"])
+            .pick_file()
+        {
+            Some(path) => path,
+            None => return Ok(None),
+        },
+    };
+    let _operation = operation(&state)?;
+    excel::read_page_setup(&path, &sheets).map(Some)
 }
 
 #[tauri::command(async)]
@@ -255,7 +311,9 @@ fn main() {
             load_settings,
             save_settings,
             pick_template,
+            pick_template_folder,
             template_sheets,
+            read_page_setup,
             list_printers,
             pick_pdf_folder,
             preview_plan,

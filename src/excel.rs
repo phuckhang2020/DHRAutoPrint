@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use crate::jobs::{Plan, PrintJob, check_workbook, file_hash};
+use crate::jobs::{Plan, PrintJob, SheetPage, check_workbook, file_hash};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ExcelResult {
@@ -144,6 +144,139 @@ pub fn execute(plan: &Plan, target: &Target, mode: Mode) -> Result<ExcelResult, 
     }
 }
 
+/// Ghi script PowerShell (kèm BOM) vào thư mục, gửi yêu cầu JSON qua stdin và chờ kết quả.
+fn run_script(
+    directory: &Path,
+    name: &str,
+    source: &[u8],
+    request: &impl Serialize,
+) -> Result<std::process::Output, String> {
+    let script_path = directory.join(name);
+    // PowerShell 5.1 requires a BOM to read non-ASCII script text as UTF-8.
+    let mut script = std::fs::File::create(&script_path).map_err(|e| {
+        tr!(
+            "Không tạo được script Excel: {e}",
+            "Could not create the Excel script: {e}"
+        )
+    })?;
+    script
+        .write_all(b"\xef\xbb\xbf")
+        .and_then(|_| script.write_all(source))
+        .map_err(|e| {
+            tr!(
+                "Không ghi được script Excel: {e}",
+                "Could not write the Excel script: {e}"
+            )
+        })?;
+    drop(script);
+    let mut child = powershell()?
+        .arg("-File")
+        .arg(&script_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            tr!(
+                "Không khởi động được Excel automation: {e}",
+                "Could not start Excel automation: {e}"
+            )
+        })?;
+    let bytes = serde_json::to_vec(request).map_err(|e| {
+        tr!(
+            "Không tạo được yêu cầu Excel: {e}",
+            "Could not build the Excel request: {e}"
+        )
+    })?;
+    let mut stdin = child.stdin.take().ok_or(tr!(
+        "Không mở được kênh Excel",
+        "Could not open the Excel channel"
+    ))?;
+    stdin.write_all(&bytes).map_err(|e| {
+        tr!(
+            "Không gửi được yêu cầu Excel: {e}",
+            "Could not send the Excel request: {e}"
+        )
+    })?;
+    drop(stdin);
+    child.wait_with_output().map_err(|e| {
+        tr!(
+            "Không nhận được kết quả Excel: {e}",
+            "Did not receive the Excel result: {e}"
+        )
+    })
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PageSetupResult {
+    pub ok: bool,
+    pub sheets: Vec<SheetPage>,
+    pub missing: Vec<String>,
+    pub warnings: Vec<String>,
+    pub error: String,
+}
+
+#[derive(Serialize)]
+struct PageSetupRequest<'a> {
+    lang: &'a str,
+    path: String,
+    sheets: &'a [String],
+}
+
+/// Đọc thiết lập trang của các worksheet từ một bản sao tạm của workbook.
+pub fn read_page_setup(path: &Path, sheets: &[String]) -> Result<PageSetupResult, String> {
+    check_workbook(path)?;
+    let temp = tempfile::Builder::new()
+        .prefix("dhr-page-")
+        .tempdir()
+        .map_err(|e| {
+            tr!(
+                "Không tạo được thư mục tạm: {e}",
+                "Could not create a temporary folder: {e}"
+            )
+        })?;
+    let copy = temp.path().join("source.xlsx");
+    std::fs::copy(path, &copy).map_err(|e| {
+        tr!(
+            "Không sao chép được file {}: {e}",
+            "Could not copy file {}: {e}",
+            path.display()
+        )
+    })?;
+    let request = PageSetupRequest {
+        lang: crate::i18n::code(),
+        path: copy
+            .to_str()
+            .ok_or(tr!("Đường dẫn tạm không hợp lệ", "Invalid temporary path"))?
+            .into(),
+        sheets,
+    };
+    let output = run_script(
+        temp.path(),
+        "page_setup.ps1",
+        include_bytes!("page_setup.ps1"),
+        &request,
+    )?;
+    if !output.status.success() {
+        return Err(tr!(
+            "Excel automation lỗi: {}",
+            "Excel automation failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let result: PageSetupResult = serde_json::from_slice(&output.stdout).map_err(|e| {
+        tr!(
+            "Kết quả Excel không hợp lệ: {e}. Chi tiết: {}",
+            "Invalid Excel result: {e}. Details: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    if !result.ok {
+        return Err(result.error);
+    }
+    Ok(result)
+}
+
 pub(crate) fn execute_in_dir(
     plan: &Plan,
     target: &Target,
@@ -191,37 +324,6 @@ pub(crate) fn execute_in_dir(
                 .into(),
         });
     }
-    let script_path = directory.join("excel.ps1");
-    // PowerShell 5.1 requires a BOM to read non-ASCII script text as UTF-8.
-    let mut script = std::fs::File::create(&script_path).map_err(|e| {
-        tr!(
-            "Không tạo được script Excel: {e}",
-            "Could not create the Excel script: {e}"
-        )
-    })?;
-    script
-        .write_all(b"\xef\xbb\xbf")
-        .and_then(|_| script.write_all(include_bytes!("excel.ps1")))
-        .map_err(|e| {
-            tr!(
-                "Không ghi được script Excel: {e}",
-                "Could not write the Excel script: {e}"
-            )
-        })?;
-    drop(script);
-    let mut child = powershell()?
-        .arg("-File")
-        .arg(&script_path)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            tr!(
-                "Không khởi động được Excel automation: {e}",
-                "Could not start Excel automation: {e}"
-            )
-        })?;
     let request = ExcelRequest {
         lang: crate::i18n::code(),
         mode,
@@ -231,29 +333,12 @@ pub(crate) fn execute_in_dir(
         pdf_folder,
         jobs,
     };
-    let bytes = serde_json::to_vec(&request).map_err(|e| {
-        tr!(
-            "Không tạo được yêu cầu Excel: {e}",
-            "Could not build the Excel request: {e}"
-        )
-    })?;
-    let mut stdin = child.stdin.take().ok_or(tr!(
-        "Không mở được kênh Excel",
-        "Could not open the Excel channel"
-    ))?;
-    stdin.write_all(&bytes).map_err(|e| {
-        tr!(
-            "Không gửi được yêu cầu Excel: {e}",
-            "Could not send the Excel request: {e}"
-        )
-    })?;
-    drop(stdin);
-    let output = child.wait_with_output().map_err(|e| {
-        tr!(
-            "Không nhận được kết quả Excel: {e}",
-            "Did not receive the Excel result: {e}"
-        )
-    })?;
+    let output = run_script(
+        directory,
+        "excel.ps1",
+        include_bytes!("excel.ps1"),
+        &request,
+    )?;
     if !output.status.success() {
         return Err(tr!(
             "Excel automation lỗi: {}. Nếu đã gửi lệnh in, kiểm tra hàng đợi trước khi in lại.",

@@ -7,8 +7,22 @@ use crate::domain::Family;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
     pub families: Vec<Family>,
+    #[serde(default)]
     pub skus: Vec<Sku>,
+    /// Giá trị tùy chỉnh dùng chung cho mọi SKU (nguồn ánh xạ `custom`).
+    #[serde(default)]
+    pub custom_values: Vec<CustomValue>,
+}
+
+/// Giá trị tùy chỉnh: biểu thức có thể chứa token `{Tên}` (nguồn mặc định hoặc
+/// giá trị tùy chỉnh khác). Bắt đầu bằng `=` là công thức Excel, ngược lại là
+/// text ghép chuỗi.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CustomValue {
+    pub name: String,
+    pub expression: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -42,6 +56,102 @@ pub struct DocumentVersion {
 pub struct PrintSheet {
     pub name: String,
     pub sublot_index: Option<usize>,
+    /// Thiết lập trang áp lên bản sao trước khi in; `None` = theo template.
+    #[serde(default)]
+    pub page: Option<PageSetup>,
+}
+
+/// Thiết lập trang in lưu trong cấu hình (trường rỗng/`None` = giữ theo template).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageSetup {
+    /// Vùng in dạng `A1:L36`.
+    pub print_area: String,
+    /// "" | "portrait" | "landscape"
+    pub orientation: String,
+    /// "" | "a4" | "a3" | "a5" | "letter" | "legal"
+    pub paper: String,
+    /// "" (giữ) | "scale" (tỉ lệ %) | "pages" (vừa số trang)
+    pub fit: String,
+    pub scale: Option<u32>,
+    /// Số trang ngang/dọc khi `fit = "pages"`; `None` = tự động.
+    pub fit_wide: Option<u32>,
+    pub fit_tall: Option<u32>,
+    /// Ngắt trang thủ công trước các dòng này.
+    pub row_breaks: Vec<u32>,
+    /// Ngắt trang thủ công trước các cột này (chữ cột, vd `M`).
+    pub col_breaks: Vec<String>,
+}
+
+pub const PAPERS: &[&str] = &["a4", "a3", "a5", "letter", "legal"];
+
+impl PageSetup {
+    pub fn validate(&self) -> Result<(), String> {
+        let invalid = |what: String| {
+            Err(tr!(
+                "thiết lập trang không hợp lệ: {what}",
+                "invalid page setup: {what}"
+            ))
+        };
+        if !self.print_area.trim().is_empty() && parse_target(&self.print_area).is_none() {
+            return invalid(self.print_area.clone());
+        }
+        if !matches!(self.orientation.as_str(), "" | "portrait" | "landscape") {
+            return invalid(self.orientation.clone());
+        }
+        if !self.paper.is_empty() && !PAPERS.contains(&self.paper.as_str()) {
+            return invalid(self.paper.clone());
+        }
+        match self.fit.as_str() {
+            "" => {}
+            "scale" => {
+                if !self.scale.is_some_and(|n| (10..=400).contains(&n)) {
+                    return Err(tr!(
+                        "tỉ lệ in phải từ 10 đến 400%",
+                        "print scale must be between 10 and 400%"
+                    ));
+                }
+            }
+            "pages" => {
+                if self.fit_wide.is_none() && self.fit_tall.is_none()
+                    || [self.fit_wide, self.fit_tall]
+                        .iter()
+                        .any(|n| n.is_some_and(|n| !(1..=100).contains(&n)))
+                {
+                    return Err(tr!(
+                        "Fit theo số trang cần số trang ngang hoặc dọc từ 1 đến 100",
+                        "Fit to pages needs pages wide or tall between 1 and 100"
+                    ));
+                }
+            }
+            other => return invalid(other.to_string()),
+        }
+        if self.row_breaks.windows(2).any(|w| w[0] >= w[1])
+            || self
+                .row_breaks
+                .iter()
+                .any(|&row| !(2..=1_048_576).contains(&row))
+        {
+            return Err(tr!(
+                "ngắt dòng phải tăng dần, không trùng, từ 2 đến 1048576",
+                "row breaks must be ascending, unique and between 2 and 1048576"
+            ));
+        }
+        let columns: Vec<_> = self
+            .col_breaks
+            .iter()
+            .map(|c| parse_cell(&format!("{}1", c.trim())).map(|(col, _)| col))
+            .collect();
+        if columns.iter().any(|c| c.is_none_or(|c| c < 2))
+            || columns.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err(tr!(
+                "ngắt cột phải là chữ cột (từ B), tăng dần, không trùng",
+                "column breaks must be column letters (from B), ascending and unique"
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -69,7 +179,131 @@ pub const KINDS: &[&str] = &[
     "manufacturing_date",
     "expiry_date",
     "formula",
+    "custom",
 ];
+
+/// Nguồn mặc định dùng được làm token `{Tên}` trong giá trị tùy chỉnh.
+pub const TOKEN_SOURCES: &[(&str, &str)] = &[
+    ("Batch", "batch"),
+    ("Sub-Batch", "sub_batch"),
+    ("Sub-Batch (text)", "sub_batch_text"),
+    ("Mixing Batch", "mixing_batch"),
+    ("Batch Quantity", "batch_quantity"),
+    ("Sub-Batch Quantity", "sub_batch_quantity"),
+    ("Issue Date", "issue_date"),
+    ("Manufacturing Date", "manufacturing_date"),
+    ("Expiry Date", "expiry_date"),
+];
+
+/// Số ô tối đa của một vùng ánh xạ (Excel được điều khiển từng ô qua COM).
+pub const MAX_RANGE_CELLS: u64 = 5_000;
+
+fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
+}
+
+/// Nguồn mặc định ứng với token `{name}` (không phân biệt hoa thường).
+pub fn token_kind(name: &str) -> Option<&'static str> {
+    TOKEN_SOURCES
+        .iter()
+        .find(|(label, _)| same_name(label, name))
+        .map(|(_, kind)| *kind)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part<'a> {
+    Literal(&'a str),
+    Token(&'a str),
+}
+
+/// Tách biểu thức thành đoạn chữ và token `{Tên}`. Ngoặc nhọn không khép kín
+/// được giữ nguyên như chữ.
+pub fn parse_expression(expression: &str) -> Vec<Part<'_>> {
+    let mut parts = Vec::new();
+    let mut rest = expression;
+    let mut literal_start = 0;
+    let mut offset = 0;
+    while let Some(start) = rest.find('{') {
+        let after = &rest[start + 1..];
+        match after.find(['{', '}']) {
+            Some(end) if after.as_bytes()[end] == b'}' && !after[..end].trim().is_empty() => {
+                let token_start = offset + start;
+                if token_start > literal_start {
+                    parts.push(Part::Literal(&expression[literal_start..token_start]));
+                }
+                parts.push(Part::Token(after[..end].trim()));
+                offset += start + 1 + end + 1;
+                literal_start = offset;
+                rest = &after[end + 1..];
+            }
+            _ => {
+                offset += start + 1;
+                rest = after;
+            }
+        }
+    }
+    if literal_start < expression.len() {
+        parts.push(Part::Literal(&expression[literal_start..]));
+    }
+    parts
+}
+
+/// Vùng ô (đã chuẩn hoá góc), cột/dòng tính từ 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Rect {
+    pub fn cells(&self) -> u64 {
+        u64::from(self.right - self.left + 1) * u64::from(self.bottom - self.top + 1)
+    }
+
+    pub fn overlaps(&self, other: &Rect) -> bool {
+        self.left <= other.right
+            && other.left <= self.right
+            && self.top <= other.bottom
+            && other.top <= self.bottom
+    }
+}
+
+/// Đọc địa chỉ một ô dạng `A1` thành (cột, dòng).
+pub fn parse_cell(value: &str) -> Option<(u32, u32)> {
+    let value = value.trim();
+    let letters = value.bytes().take_while(u8::is_ascii_alphabetic).count();
+    if letters == 0 || letters > 3 || letters == value.len() {
+        return None;
+    }
+    let (column, row) = value.split_at(letters);
+    if !row.bytes().all(|b| b.is_ascii_digit()) || row.starts_with('0') {
+        return None;
+    }
+    let column = column.bytes().fold(0u32, |v, b| {
+        v * 26 + u32::from(b.to_ascii_uppercase() - b'A' + 1)
+    });
+    let row = row.parse::<u32>().ok()?;
+    (column <= 16_384 && row <= 1_048_576).then_some((column, row))
+}
+
+/// Đọc ô `A1` hoặc vùng `A1:D3` (cho phép đảo góc `D3:A1`).
+pub fn parse_target(value: &str) -> Option<Rect> {
+    let (a, b) = match value.trim().split_once(':') {
+        Some((a, b)) => (parse_cell(a)?, parse_cell(b)?),
+        None => {
+            let cell = parse_cell(value)?;
+            (cell, cell)
+        }
+    };
+    Some(Rect {
+        left: a.0.min(b.0),
+        top: a.1.min(b.1),
+        right: a.0.max(b.0),
+        bottom: a.1.max(b.1),
+    })
+}
 
 /// Nguồn giá trị cố định: tham số là giá trị ghi nguyên vào ô.
 pub fn is_value_kind(kind: &str) -> bool {
@@ -139,7 +373,121 @@ impl Settings {
         }
     }
 
+    /// Giá trị tùy chỉnh theo tên (không phân biệt hoa thường).
+    pub fn custom(&self, name: &str) -> Option<&CustomValue> {
+        self.custom_values.iter().find(|c| same_name(&c.name, name))
+    }
+
+    /// Giá trị tùy chỉnh có dùng (trực tiếp hoặc lồng) nguồn sub-batch không.
+    pub fn custom_needs_sublot(&self, name: &str) -> bool {
+        self.needs_sublot_inner(name, &mut Vec::new())
+    }
+
+    fn needs_sublot_inner(&self, name: &str, stack: &mut Vec<String>) -> bool {
+        let Some(custom) = self.custom(name) else {
+            return false;
+        };
+        let key = custom.name.trim().to_lowercase();
+        if stack.contains(&key) {
+            return false;
+        }
+        stack.push(key);
+        let result = parse_expression(&custom.expression)
+            .iter()
+            .any(|part| match part {
+                Part::Token(token) => match token_kind(token) {
+                    Some(kind) => is_sublot_kind(kind),
+                    None => self.needs_sublot_inner(token, stack),
+                },
+                Part::Literal(_) => false,
+            });
+        stack.pop();
+        result
+    }
+
+    /// Ánh xạ cần thứ tự sub-batch (nguồn sub-batch hoặc custom dùng sub-batch).
+    pub fn needs_sublot(&self, mapping: &Mapping) -> bool {
+        is_sublot_kind(&mapping.kind)
+            || (mapping.kind == "custom" && self.custom_needs_sublot(&mapping.argument))
+    }
+
+    /// Tìm vòng lặp tham chiếu giữa các giá trị tùy chỉnh; trả tên bị lặp.
+    fn custom_cycle<'a>(
+        &'a self,
+        custom: &'a CustomValue,
+        stack: &mut Vec<&'a str>,
+    ) -> Option<&'a str> {
+        if stack.iter().any(|name| same_name(name, &custom.name)) {
+            return Some(&custom.name);
+        }
+        stack.push(&custom.name);
+        for part in parse_expression(&custom.expression) {
+            if let Part::Token(token) = part
+                && token_kind(token).is_none()
+                && let Some(next) = self.custom(token)
+                && let Some(name) = self.custom_cycle(next, stack)
+            {
+                return Some(name);
+            }
+        }
+        stack.pop();
+        None
+    }
+
+    fn validate_custom_values(&self) -> Result<(), String> {
+        let mut names = HashSet::new();
+        for custom in &self.custom_values {
+            let name = custom.name.trim();
+            if name.is_empty()
+                || name.contains(['{', '}'])
+                || token_kind(name).is_some()
+                || !names.insert(name.to_lowercase())
+            {
+                return Err(tr!(
+                    "Tên giá trị tùy chỉnh '{name}' trống, trùng, trùng nguồn mặc định hoặc chứa {{ }}",
+                    "Custom value name '{name}' is empty, duplicated, clashes with a built-in source or contains {{ }}"
+                ));
+            }
+            let expression = custom.expression.trim();
+            if expression.is_empty() || expression == "=" {
+                return Err(tr!(
+                    "Giá trị tùy chỉnh {name}: chưa có biểu thức",
+                    "Custom value {name}: the expression is empty"
+                ));
+            }
+            let formula = expression.starts_with('=');
+            for part in parse_expression(expression) {
+                let Part::Token(token) = part else { continue };
+                if token_kind(token).is_some() {
+                    continue;
+                }
+                let Some(other) = self.custom(token) else {
+                    return Err(tr!(
+                        "Giá trị tùy chỉnh {name}: không có giá trị {{{token}}}",
+                        "Custom value {name}: unknown value {{{token}}}"
+                    ));
+                };
+                if !formula && other.expression.trim().starts_with('=') {
+                    return Err(tr!(
+                        "Giá trị tùy chỉnh {name} là text nên không dùng được công thức {{{token}}}; hãy bắt đầu biểu thức bằng =",
+                        "Custom value {name} is text so it cannot use formula {{{token}}}; start the expression with ="
+                    ));
+                }
+            }
+        }
+        for custom in &self.custom_values {
+            if let Some(name) = self.custom_cycle(custom, &mut Vec::new()) {
+                return Err(tr!(
+                    "Giá trị tùy chỉnh {name} tham chiếu vòng lặp",
+                    "Custom value {name} has a circular reference"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_draft(&self) -> Result<(), String> {
+        self.validate_custom_values()?;
         let mut families = HashSet::new();
         for family in &self.families {
             if family.name.trim().is_empty() || !families.insert(&family.name) {
@@ -206,22 +554,48 @@ impl Settings {
                             doc.number
                         ));
                     }
-                    let mut targets = HashSet::new();
+                    let mut targets: Vec<(&str, Rect, &str)> = Vec::new();
                     for mapping in &version.mappings {
-                        if mapping.sheet.trim().is_empty() || !valid_cell(&mapping.cell) {
+                        let rect = parse_target(&mapping.cell);
+                        let Some(rect) = rect.filter(|_| !mapping.sheet.trim().is_empty()) else {
                             return Err(tr!(
-                                "{}: worksheet hoặc ô ánh xạ không hợp lệ",
-                                "{}: invalid mapping worksheet or cell",
-                                doc.number
+                                "{}: worksheet hoặc ô/vùng ánh xạ không hợp lệ ({})",
+                                "{}: invalid mapping worksheet or cell/range ({})",
+                                doc.number,
+                                mapping.cell
                             ));
-                        }
-                        if !targets.insert((&mapping.sheet, mapping.cell.to_ascii_uppercase())) {
+                        };
+                        if rect.cells() > MAX_RANGE_CELLS {
                             return Err(tr!(
-                                "{}: ô {}!{} bị ánh xạ nhiều lần",
-                                "{}: cell {}!{} is mapped more than once",
+                                "{}: vùng {}!{} vượt quá {} ô",
+                                "{}: range {}!{} exceeds {} cells",
                                 doc.number,
                                 mapping.sheet,
-                                mapping.cell
+                                mapping.cell,
+                                MAX_RANGE_CELLS
+                            ));
+                        }
+                        if let Some((_, _, other)) = targets
+                            .iter()
+                            .find(|(sheet, r, _)| *sheet == mapping.sheet && r.overlaps(&rect))
+                        {
+                            return Err(tr!(
+                                "{}: ô/vùng {}!{} chồng lấn với {} (ô bị ánh xạ nhiều lần)",
+                                "{}: cell/range {}!{} overlaps {} (cell mapped more than once)",
+                                doc.number,
+                                mapping.sheet,
+                                mapping.cell,
+                                other
+                            ));
+                        }
+                        targets.push((&mapping.sheet, rect, &mapping.cell));
+                        if mapping.kind == "custom" && self.custom(&mapping.argument).is_none() {
+                            return Err(tr!(
+                                "{}: ô {} dùng giá trị tùy chỉnh không tồn tại '{}'",
+                                "{}: cell {} uses a custom value that does not exist '{}'",
+                                doc.number,
+                                mapping.cell,
+                                mapping.argument
                             ));
                         }
                         if !KINDS.contains(&mapping.kind.as_str()) {
@@ -238,7 +612,7 @@ impl Settings {
                                 doc.number
                             ));
                         }
-                        if is_sublot_kind(&mapping.kind) && mapping.sublot_index.is_none() {
+                        if self.needs_sublot(mapping) && mapping.sublot_index.is_none() {
                             return Err(tr!(
                                 "{}: ô {} cần thứ tự sub-batch",
                                 "{}: cell {} needs a sub-batch number",
@@ -255,6 +629,11 @@ impl Settings {
                                 "{}: print worksheet is empty or duplicated",
                                 doc.number
                             ));
+                        }
+                        if let Some(page) = &sheet.page {
+                            page.validate().map_err(|error| {
+                                format!("{} · {}: {error}", doc.number, sheet.name)
+                            })?;
                         }
                     }
                     if version.check_version
@@ -282,19 +661,7 @@ impl Settings {
 }
 
 pub fn valid_cell(value: &str) -> bool {
-    let value = value.trim();
-    let letters = value.bytes().take_while(u8::is_ascii_alphabetic).count();
-    if letters == 0 || letters > 3 || letters == value.len() {
-        return false;
-    }
-    let (column, row) = value.split_at(letters);
-    if !row.bytes().all(|b| b.is_ascii_digit()) || row.starts_with('0') {
-        return false;
-    }
-    let column = column.bytes().fold(0u32, |v, b| {
-        v * 26 + u32::from(b.to_ascii_uppercase() - b'A' + 1)
-    });
-    column <= 16_384 && row.parse::<u32>().is_ok_and(|n| n <= 1_048_576)
+    parse_cell(value).is_some()
 }
 
 #[cfg(test)]
@@ -326,6 +693,166 @@ mod tests {
         for cell in ["A0", "XFE1", "A1048577", "A1:B2", "$A$1", "ZZZZ1"] {
             assert!(!valid_cell(cell));
         }
+    }
+
+    fn settings_with(mappings: Vec<Mapping>, customs: &[(&str, &str)]) -> Settings {
+        Settings {
+            custom_values: customs
+                .iter()
+                .map(|(name, expression)| CustomValue {
+                    name: (*name).into(),
+                    expression: (*expression).into(),
+                })
+                .collect(),
+            skus: vec![Sku {
+                code: "SKU".into(),
+                documents: vec![Document {
+                    number: "D1".into(),
+                    versions: vec![DocumentVersion {
+                        mappings,
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn validates_page_setup() {
+        let ok = PageSetup {
+            print_area: "A1:L36".into(),
+            orientation: "landscape".into(),
+            paper: "a4".into(),
+            fit: "pages".into(),
+            fit_wide: Some(1),
+            row_breaks: vec![20, 40],
+            col_breaks: vec!["M".into()],
+            ..Default::default()
+        };
+        assert!(ok.validate().is_ok());
+        assert!(PageSetup::default().validate().is_ok());
+        let bad = [
+            PageSetup {
+                print_area: "A1:".into(),
+                ..ok.clone()
+            },
+            PageSetup {
+                orientation: "up".into(),
+                ..ok.clone()
+            },
+            PageSetup {
+                paper: "b5".into(),
+                ..ok.clone()
+            },
+            PageSetup {
+                fit_wide: None,
+                ..ok.clone()
+            },
+            PageSetup {
+                fit: "scale".into(),
+                scale: Some(5),
+                ..ok.clone()
+            },
+            PageSetup {
+                row_breaks: vec![40, 20],
+                ..ok.clone()
+            },
+            PageSetup {
+                row_breaks: vec![1],
+                ..ok.clone()
+            },
+            PageSetup {
+                col_breaks: vec!["A".into()],
+                ..ok.clone()
+            },
+            PageSetup {
+                col_breaks: vec!["1".into()],
+                ..ok.clone()
+            },
+        ];
+        for page in bad {
+            assert!(page.validate().is_err(), "{page:?}");
+        }
+        let old: PrintSheet = serde_json::from_str(r#"{"name":"S","sublot_index":null}"#).unwrap();
+        assert!(old.page.is_none());
+        let partial: PageSetup = serde_json::from_str(r#"{"fit":"scale","scale":90}"#).unwrap();
+        assert!(partial.validate().is_ok());
+    }
+
+    #[test]
+    fn parses_ranges_and_detects_overlaps() {
+        let rect = parse_target("d3:A1").unwrap();
+        assert_eq!((rect.left, rect.top, rect.right, rect.bottom), (1, 1, 4, 3));
+        assert_eq!(rect.cells(), 12);
+        assert_eq!(parse_target(" B2 ").unwrap().cells(), 1);
+        for bad in ["A1:", ":B2", "A1:B2:C3", "A0:B2", "1A"] {
+            assert!(parse_target(bad).is_none(), "{bad}");
+        }
+        let ok = settings_with(
+            vec![
+                mapping("S", "A1:B2", "text", "x", None),
+                mapping("S", "C1:C9", "text", "x", None),
+                mapping("T", "A1", "text", "x", None),
+            ],
+            &[],
+        );
+        assert!(ok.validate_draft().is_ok());
+        let overlap = settings_with(
+            vec![
+                mapping("S", "A1:B2", "text", "x", None),
+                mapping("S", "b2", "text", "x", None),
+            ],
+            &[],
+        );
+        assert!(overlap.validate_draft().unwrap_err().contains("chồng lấn"));
+        let large = settings_with(vec![mapping("S", "A1:Z1000", "text", "x", None)], &[]);
+        assert!(large.validate_draft().is_err());
+    }
+
+    #[test]
+    fn parses_expression_tokens() {
+        assert_eq!(
+            parse_expression("={Batch Quantity}*5%&{x"),
+            vec![
+                Part::Literal("="),
+                Part::Token("Batch Quantity"),
+                Part::Literal("*5%&{x"),
+            ]
+        );
+        assert_eq!(
+            parse_expression("{ Batch }-{}{A}"),
+            vec![Part::Token("Batch"), Part::Literal("-{}"), Part::Token("A"),]
+        );
+    }
+
+    #[test]
+    fn validates_custom_values() {
+        let custom = |argument: &str, index| {
+            settings_with(
+                vec![mapping("S", "A1", "custom", argument, index)],
+                &[
+                    ("Buffer", "={Batch Quantity}*5%"),
+                    ("Label", "{Batch}-{Sub-Batch (text)}"),
+                    ("Nested", "={Buffer}+1"),
+                ],
+            )
+        };
+        assert!(custom("buffer", None).validate_draft().is_ok());
+        assert!(custom("Nested", None).validate_draft().is_ok());
+        assert!(custom("Missing", None).validate_draft().is_err());
+        assert!(custom("Label", None).validate_draft().is_err());
+        assert!(custom("Label", Some(0)).validate_draft().is_ok());
+        let bad = |customs: &[(&str, &str)]| settings_with(vec![], customs).validate_draft();
+        assert!(bad(&[("A", "={B}"), ("B", "={A}")]).is_err());
+        assert!(bad(&[("A", "{Unknown}")]).is_err());
+        assert!(bad(&[("A", "={Batch}"), ("B", "{A}")]).is_err());
+        assert!(bad(&[("Batch", "x")]).is_err());
+        assert!(bad(&[("A", "x"), ("a", "y")]).is_err());
+        assert!(bad(&[("A", "=")]).is_err());
+        assert!(bad(&[("A", "={Batch}"), ("B", "=IF($C$1=\"A\",\"Y\",\"N\")")]).is_ok());
     }
 
     #[test]
