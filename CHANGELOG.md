@@ -18,6 +18,11 @@ bản theo [Semantic Versioning](https://semver.org/lang/vi/).
   Excel/CSV) hoặc nạp file thủ công.
 - Trước khi in: cảnh báo tài liệu có phiên bản mới; chọn Có để tải tài liệu
   mới và tạo version mới, chọn Không phải xác nhận lần hai.
+- File tải về được lưu thẳng vào đích chỉ định (như Save As, không hỏi, không
+  ghi đè): file export vào **Thư mục lưu file export** rồi tự nạp; tài liệu mới
+  vào thư mục template của tài liệu, tên bắt đầu bằng mã tài liệu.
+- Hỗ trợ trang tải qua cửa sổ phụ (popup giữ liên kết với trang gốc, thao tác
+  được nút trong popup) và link mở thẳng file ở tên miền khác (MP3, PDF…).
 
 ## [0.4.0] - 2026-11-20
 

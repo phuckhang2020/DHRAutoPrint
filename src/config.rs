@@ -29,6 +29,8 @@ pub struct Automation {
     pub download: Script,
     /// Tên cột trong file export.
     pub columns: ExportColumns,
+    /// Thư mục lưu file export tải về (rỗng = thư mục `exports` trong dữ liệu app).
+    pub export_folder: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -181,6 +183,13 @@ impl Script {
 
 impl Automation {
     pub fn validate(&self) -> Result<(), String> {
+        let folder = self.export_folder.trim();
+        if !folder.is_empty() && !std::path::Path::new(folder).is_absolute() {
+            return Err(tr!(
+                "Thư mục lưu file export phải là đường dẫn đầy đủ (vd D:\\Windchill\\Export)",
+                "The export folder must be a full path (e.g. D:\\Windchill\\Export)"
+            ));
+        }
         self.check
             .validate(&tr!("kiểm tra phiên bản", "version check"), true)?;
         self.download

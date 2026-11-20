@@ -160,6 +160,20 @@ pub fn read_export(path: &Path, columns: &ExportColumns) -> Result<Vec<DocVersio
         })
 }
 
+/// Tên lưu tài liệu mới tải về: giữ tên gốc nếu đã bắt đầu bằng mã tài liệu
+/// (đúng quy tắc tên template), ngược lại `<mã>_<revision>.<đuôi>`.
+pub fn document_file_name(name: &str, document: &str, revision: &str) -> String {
+    let path = Path::new(name);
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    if stem == document || stem.starts_with(&format!("{document}_")) {
+        return name.to_string();
+    }
+    match path.extension() {
+        Some(ext) => format!("{document}_{revision}.{}", ext.to_string_lossy()),
+        None => format!("{document}_{revision}"),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionIssue {
     pub sku: String,
@@ -295,6 +309,17 @@ mod tests {
             ..columns()
         };
         assert!(read_export(&path, &bad).is_err());
+    }
+
+    #[test]
+    fn names_downloaded_documents() {
+        assert_eq!(
+            document_file_name("D1_Assembly.xlsx", "D1", "B"),
+            "D1_Assembly.xlsx"
+        );
+        assert_eq!(document_file_name("D1.xlsx", "D1", "B"), "D1.xlsx");
+        assert_eq!(document_file_name("D10_x.xlsx", "D1", "B"), "D1_B.xlsx");
+        assert_eq!(document_file_name("export.XLSX", "D1", "B"), "D1_B.XLSX");
     }
 
     #[test]

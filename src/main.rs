@@ -394,7 +394,29 @@ fn parse_exports(
 #[derive(Serialize)]
 struct UpdateResult {
     status: storage::VersionStatus,
-    files: usize,
+    /// File export đã tải (giữ lại trong thư mục lưu).
+    files: Vec<String>,
+    folder: String,
+}
+
+/// Thư mục lưu file export: theo cấu hình, mặc định `exports` trong dữ liệu app.
+fn export_folder(
+    app: &tauri::AppHandle,
+    settings: &dhr_auto_print::config::Settings,
+) -> Result<std::path::PathBuf, String> {
+    let configured = settings.automation.export_folder.trim();
+    if !configured.is_empty() {
+        return Ok(std::path::PathBuf::from(configured));
+    }
+    app.path()
+        .app_data_dir()
+        .map(|dir| dir.join("exports"))
+        .map_err(|e| {
+            tr!(
+                "Không xác định được thư mục dữ liệu: {e}",
+                "Cannot determine the data folder: {e}"
+            )
+        })
 }
 
 #[tauri::command]
@@ -459,7 +481,13 @@ fn automation_test(
     let dir = temp_dir("dhr-test-")?;
     let mut sample = sample;
     sample.entry("Today".into()).or_insert_with(today_text);
-    let files = runner::run(&app, &script, &[sample], dir.path(), &state.automation)?;
+    let files = runner::run(
+        &app,
+        &script,
+        &[sample],
+        runner::DownloadTarget::folder(dir.path()),
+        &state.automation,
+    )?;
     let rows = if kind == "check" {
         parse_exports(&files, &columns)?.len()
     } else {
@@ -494,19 +522,23 @@ fn update_versions(
         ));
     }
     let _run = state.automation.start("check");
-    let dir = temp_dir("dhr-versions-")?;
+    let folder = export_folder(&app, &settings)?;
     let files = runner::run(
         &app,
         script,
         &check_rounds(&settings),
-        dir.path(),
+        runner::DownloadTarget::folder(&folder),
         &state.automation,
     )?;
     let rows = parse_exports(&files, &settings.automation.columns)?;
     storage::save_versions(&mut database(&app)?, &rows, &now_text(), "auto")?;
     Ok(UpdateResult {
         status: storage::load_versions(&database(&app)?)?.1,
-        files: files.len(),
+        files: files
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect(),
+        folder: folder.to_string_lossy().into_owned(),
     })
 }
 
@@ -610,7 +642,28 @@ fn download_document(
             )
         })?;
     let _run = state.automation.start("download");
-    let dir = temp_dir("dhr-download-")?;
+    // Lưu thẳng vào thư mục template của tài liệu (như Save As), đặt tên theo mã tài liệu,
+    // không ghi đè file có sẵn.
+    let (number, revision) = (document.clone(), latest.revision.clone());
+    let target = runner::DownloadTarget {
+        dir: folder.clone(),
+        place: Some(Box::new(move |dir, name| {
+            let wanted = dir.join(versions::document_file_name(name, &number, &revision));
+            if !wanted.exists() {
+                return wanted;
+            }
+            let stem = wanted
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let ext = wanted
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default();
+            runner::unique_path(dir.join(format!("{stem}_{revision}{ext}")))
+        })),
+    };
     let round = vars(&[
         ("SKU", &sku),
         ("Document Number", &document),
@@ -618,48 +671,27 @@ fn download_document(
         ("Revision", &latest.revision),
         ("Today", &today_text()),
     ]);
-    let files = runner::run(&app, script, &[round], dir.path(), &state.automation)?;
-    let file = files.first().ok_or_else(|| {
+    let files = runner::run(&app, script, &[round], target, &state.automation)?;
+    let destination = files.first().cloned().ok_or_else(|| {
         tr!(
             "Script không tải về file nào",
             "The script did not download any file"
         )
     })?;
-    if !file
+    if !destination
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
     {
+        let _ = std::fs::remove_file(&destination);
         return Err(tr!(
-            "File tải về {} không phải .xlsx",
-            "The downloaded file {} is not .xlsx",
-            file.file_name().unwrap_or_default().to_string_lossy()
+            "File tải về {} không phải .xlsx nên đã bị xóa; hãy kiểm tra script tải tài liệu",
+            "The downloaded file {} is not .xlsx and was deleted; check the download script",
+            destination
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
         ));
     }
-    let stem = file
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let name = if stem == document || stem.starts_with(&format!("{document}_")) {
-        format!("{stem}.xlsx")
-    } else {
-        format!("{document}_{}.xlsx", latest.revision)
-    };
-    let mut destination = folder.join(&name);
-    if destination.exists() {
-        destination = runner::unique_path(folder.join(format!(
-            "{}_{}.xlsx",
-            name.trim_end_matches(".xlsx"),
-            latest.revision
-        )));
-    }
-    std::fs::copy(file, &destination).map_err(|e| {
-        tr!(
-            "Không lưu được tài liệu vào {}: {e}",
-            "Could not save the document to {}: {e}",
-            destination.display()
-        )
-    })?;
     let sheets = input::workbook_sheets(&destination)?;
     Ok(DownloadedDocument {
         path: destination.to_string_lossy().into_owned(),

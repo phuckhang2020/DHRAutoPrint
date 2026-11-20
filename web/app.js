@@ -436,6 +436,7 @@ function windchillPage() {
       <ol class="guide"><li>${e(t("auto.guide1"))}</li><li>${e(t("auto.guide2"))}</li><li>${e(t("auto.guide3"))}</li><li>${e(t("auto.guide4"))}</li></ol></div>
     ${scriptCard("check")}
     <div class="card"><div class="card-heading"><div><h2>${e(t("auto.columnsTitle"))}</h2><p>${e(t("auto.columnsText"))}</p></div></div>
+      <div class="form-grid two"><label class="field wide">${e(t("auto.exportFolder"))}<span class="input-with-button"><input data-scope="automation" data-field="export_folder" value="${e(automation().export_folder || "")}" placeholder="${e(t("auto.exportFolderDefault"))}">${button(t("auto.pickFolder"), "pick-export-folder", "secondary small")}</span></label></div>
       <div class="form-grid">${col(t("auto.colNumber"), "number", columns.number, "Number")}${col(t("auto.colVersion"), "version", columns.version, "Version")}${col(t("auto.colState"), "state", columns.state, "State")}${col(t("auto.colStates"), "states", columns.states.join(", "), "Released")}</div></div>
     ${scriptCard("download")}
   </div>`;
@@ -504,7 +505,7 @@ async function refreshVersionStatus() {
 async function updateVersions() {
   const result = await runAutomation(() => invoke("update_versions"));
   state.versionStatus = result.status;
-  toast(t("ver.updated", { count: result.status.count, files: result.files }));
+  toast(t("ver.updated", { count: result.status.count, files: result.files.length, folder: result.folder }));
 }
 // Tải tài liệu mới và tạo version mới (sao chép version hiện hành) để người dùng cấu hình lại.
 async function updateDocument(issue) {
@@ -791,6 +792,11 @@ async function action(name, node) {
       break;
     }
     case "automation-stop": await invoke("automation_stop"); return;
+    case "pick-export-folder": {
+      const folder = await invoke("pick_pdf_folder");
+      if (folder) { automation().export_folder = folder; markDirty(); }
+      break;
+    }
     case "automation-open": await invoke("automation_open", { url: anyScriptUrl() }); return;
     case "step-add": {
       const script = automation()[node.dataset.script];
@@ -1136,7 +1142,7 @@ document.addEventListener("input", (event) => {
   }
   const { scope, field: key, index } = node.dataset;
   if (!scope || scope === "selection") return;
-  const target = ({ sku: selectedSku(), doc: selectedDoc(), version: selectedVersion(), family: selectedFamily(), custom: state.settings.custom_values[state.custom], step: state.settings.automation?.[node.dataset.script]?.steps[Number(index)], script: state.settings.automation?.[node.dataset.script], columns: state.settings.automation?.columns, sheet: selectedVersion()?.sheets[Number(index)], mapping: selectedVersion()?.mappings[Number(index)] })[scope];
+  const target = ({ sku: selectedSku(), doc: selectedDoc(), version: selectedVersion(), family: selectedFamily(), custom: state.settings.custom_values[state.custom], automation: state.settings.automation, step: state.settings.automation?.[node.dataset.script]?.steps[Number(index)], script: state.settings.automation?.[node.dataset.script], columns: state.settings.automation?.columns, sheet: selectedVersion()?.sheets[Number(index)], mapping: selectedVersion()?.mappings[Number(index)] })[scope];
   if (!target) return;
   // Đổi sang/khỏi nguồn Custom: giá trị cũ không còn ý nghĩa.
   if (scope === "mapping" && key === "kind" && (target.kind === "custom" || node.value === "custom")) target.argument = "";

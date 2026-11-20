@@ -112,7 +112,11 @@ lấy dữ liệu phiên bản và tải tài liệu mới. Cấu hình ở **Qu
 2. **Script kiểm tra phiên bản:** nhập trang bắt đầu, chọn chạy một lần / mỗi
    SKU / mỗi mã tài liệu, rồi thêm các bước dạng **Nhãn – Element – Loại – Giá
    trị** (vd `SKU – <input …> – Input – {SKU}`, `Search – <button …> – Click`).
-   Script phải có bước **Click tải file** để lấy file export (Excel/CSV).
+   Script phải có bước **Click tải file** để lấy file export (Excel/CSV). File
+   được lưu thẳng vào **Thư mục lưu file export** (như Save As, không hỏi, không
+   ghi đè) rồi app tự nạp. Nếu trang mở cửa sổ phụ để tải (vd popup tiến trình
+   của Windchill), app mở popup đó như trình duyệt; nút trong popup cũng dùng
+   được cho các bước Click/Tải file.
 3. **Lấy element:** trên trang Windchill, chuột phải ô/nút → Inspect → chuột
    phải dòng HTML → Copy → **Copy element** (hoặc Copy selector / Copy XPath),
    dán vào cột Element. Dòng "App hiểu là" cho biết app sẽ tìm phần tử thế nào
@@ -122,7 +126,9 @@ lấy dữ liệu phiên bản và tải tài liệu mới. Cấu hình ở **Qu
 4. **Cột trong file export:** tên cột mã tài liệu, phiên bản, trạng thái và các
    trạng thái có hiệu lực (mặc định `Number`, `Version`, `State`, `Released`).
 5. **Script tải tài liệu mới:** các bước tìm và tải file `.xlsx` của một mã tài
-   liệu, dùng biến `{Document Number}`, `{Version}`, `{Revision}`.
+   liệu, dùng biến `{Document Number}`, `{Version}`, `{Revision}`. File được lưu
+   thẳng vào thư mục template của tài liệu, tên bắt đầu bằng mã tài liệu (vd
+   `<mã>_B.xlsx`), không ghi đè file có sẵn.
 
 Sử dụng: nhấn **Cập nhật dữ liệu phiên bản** (Tổng quan hoặc Danh sách in) mỗi
 khi mở app; có thể **Nạp file export…** bằng tay. Khi **Kiểm tra & xem trước**,

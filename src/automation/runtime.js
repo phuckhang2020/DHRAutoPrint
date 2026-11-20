@@ -1,7 +1,7 @@
 // Tiêm vào trang (Windchill) để tìm và thao tác phần tử theo DOM, không theo tọa độ màn hình.
 // Tìm trong document, mọi iframe cùng origin và shadow root mở. Mọi hàm đồng bộ, trả dữ liệu JSON.
 (function () {
-  if (window.__dhr && window.__dhr.version === 1) return;
+  if (window.__dhr && window.__dhr.version === 2) return;
   const documents = (root) => {
     const result = [root];
     for (const frame of root.querySelectorAll("iframe, frame")) {
@@ -50,8 +50,26 @@
   };
   const isField = (el) => "value" in el && /^(INPUT|TEXTAREA)$/.test(el.tagName);
   window.__dhr = {
-    version: 1,
+    version: 2,
     state: () => ({ href: location.href, ready: document.readyState }),
+    contentType: () => document.contentType || "",
+    // Trang đang hiển thị thẳng một file (MP3, PDF…): tải lại chính file đó bằng blob
+    // cùng tên miền để trình duyệt phát sự kiện tải (thuộc tính download được chấp nhận).
+    saveSelf: () => {
+      let name = "download";
+      try { name = decodeURIComponent(location.pathname.split("/").pop()) || name; } catch (e) { /* giữ tên mặc định */ }
+      fetch(location.href, { credentials: "include" }).then(async (response) => {
+        const header = response.headers.get("content-disposition") || "";
+        const match = /filename\*=(?:UTF-8'')?([^;]+)|filename="?([^";]+)"?/i.exec(header);
+        if (match) { try { name = decodeURIComponent((match[1] || match[2]).trim()); } catch (e) { name = (match[1] || match[2]).trim(); } }
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(await response.blob());
+        link.download = name;
+        (document.body || document.documentElement).append(link);
+        link.click();
+      });
+      return { ok: true };
+    },
     // Số phần tử khớp và số phần tử đang hiển thị/dùng được.
     probe: (locator) => {
       const list = all(locator);

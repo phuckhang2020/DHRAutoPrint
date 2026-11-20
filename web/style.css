@@ -113,6 +113,8 @@ td input, td select { min-width: 110px; min-height: 34px; padding: 7px 8px; font
 td input.short { min-width: 68px; width: 75px; }
 td input.cell-range { min-width: 96px; width: 112px; }
 .step-no { color: var(--muted); width: 28px; }
+.input-with-button { display: flex; gap: 8px; align-items: center; }
+.input-with-button input { flex: 1; }
 .step-element { min-width: 260px; }
 .step-element textarea { min-height: 52px; font-size: 12px; }
 .step-actions { display: flex; gap: 6px; flex-wrap: wrap; }

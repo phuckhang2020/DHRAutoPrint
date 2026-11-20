@@ -5,14 +5,14 @@
 use crate::tr;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
-use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 use webview2_com::{CallDevToolsProtocolMethodCompletedHandler, ExecuteScriptCompletedHandler};
 use windows::core::HSTRING;
 
@@ -78,20 +78,47 @@ impl Drop for RunGuard<'_> {
     fn drop(&mut self) {
         self.0.update(|p| *p = Progress::default());
         if let Ok(mut downloads) = DOWNLOADS.lock() {
-            downloads.dir = None;
+            downloads.target = None;
+        }
+    }
+}
+
+/// Quyết định đường dẫn lưu cho file tải về (thay cho hộp thoại Save As).
+pub type Placer = Box<dyn Fn(&Path, &str) -> PathBuf + Send>;
+
+/// Nơi lưu file tải về trong lúc chạy script.
+pub struct DownloadTarget {
+    pub dir: PathBuf,
+    /// Đặt tên riêng (vd theo mã tài liệu); mặc định giữ tên gốc, không ghi đè.
+    pub place: Option<Placer>,
+}
+
+impl DownloadTarget {
+    pub fn folder(dir: &Path) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            place: None,
+        }
+    }
+
+    fn path_for(&self, name: &str) -> PathBuf {
+        match &self.place {
+            Some(place) => place(&self.dir, name),
+            None => unique_path(self.dir.join(name)),
         }
     }
 }
 
 struct Downloads {
-    dir: Option<PathBuf>,
+    target: Option<DownloadTarget>,
     finished: Vec<(PathBuf, bool)>,
 }
 
 static DOWNLOADS: Mutex<Downloads> = Mutex::new(Downloads {
-    dir: None,
+    target: None,
     finished: Vec::new(),
 });
+static POPUPS: AtomicUsize = AtomicUsize::new(0);
 
 pub fn unique_path(path: PathBuf) -> PathBuf {
     if !path.exists() {
@@ -112,6 +139,26 @@ pub fn unique_path(path: PathBuf) -> PathBuf {
         .unwrap_or(path)
 }
 
+/// Tên file hợp lệ trên Windows (bỏ ký tự cấm, giữ tên không rỗng).
+pub fn safe_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_end_matches('.').to_string();
+    if cleaned.is_empty() {
+        "download".into()
+    } else {
+        cleaned
+    }
+}
+
 fn parse_url(url: &str) -> Result<Url, String> {
     Url::parse(url.trim()).map_err(|e| {
         tr!(
@@ -119,6 +166,66 @@ fn parse_url(url: &str) -> Result<Url, String> {
             "Invalid page address '{url}': {e}"
         )
     })
+}
+
+fn handle_download(event: DownloadEvent<'_>) -> bool {
+    match event {
+        DownloadEvent::Requested { url, destination } => {
+            if let Ok(downloads) = DOWNLOADS.lock()
+                && let Some(target) = &downloads.target
+            {
+                let name = destination
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .or_else(|| url.path_segments()?.next_back().map(str::to_string))
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or_else(|| "download".into());
+                let _ = std::fs::create_dir_all(&target.dir);
+                // WebView2 từ chối đường dẫn lẫn `/` và `\`: chuẩn hóa về `\`.
+                *destination = PathBuf::from(
+                    target
+                        .path_for(&safe_file_name(&name))
+                        .to_string_lossy()
+                        .replace('/', "\\"),
+                );
+            }
+        }
+        DownloadEvent::Finished { path, success, .. } => {
+            if let Ok(mut downloads) = DOWNLOADS.lock() {
+                downloads.finished.push((path.unwrap_or_default(), success));
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
+/// Gắn xử lý tải file và popup cho một cửa sổ automation (chính hoặc popup).
+/// Popup được tạo thật (giữ `window.opener`, cùng phiên đăng nhập) như trình duyệt.
+fn configure<'a>(
+    builder: WebviewWindowBuilder<'a, Wry, AppHandle>,
+    app: &AppHandle,
+) -> WebviewWindowBuilder<'a, Wry, AppHandle> {
+    let handle = app.clone();
+    builder
+        .on_download(|_, event| handle_download(event))
+        .on_new_window(move |url, features| {
+            let n = POPUPS.fetch_add(1, Ordering::Relaxed) + 1;
+            let popup = WebviewWindowBuilder::new(
+                &handle,
+                format!("{LABEL}-popup-{n}"),
+                WebviewUrl::External(Url::parse("about:blank").expect("about:blank")),
+            )
+            .window_features(features)
+            .title(format!(
+                "{} · Windchill · DHR Auto Print",
+                url.host_str().unwrap_or_default()
+            ));
+            match configure(popup, &handle).build() {
+                Ok(window) => NewWindowResponse::Create { window },
+                Err(_) => NewWindowResponse::Allow,
+            }
+        })
 }
 
 /// Mở (hoặc đưa lên trước) cửa sổ Windchill; điều hướng nếu có địa chỉ.
@@ -136,48 +243,36 @@ pub fn ensure_window(app: &AppHandle, url: Option<&str>) -> Result<WebviewWindow
         return Ok(window);
     }
     let start = url.unwrap_or_else(|| Url::parse("about:blank").expect("about:blank"));
-    let handle = app.clone();
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(start))
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(start))
         .title("Windchill · DHR Auto Print")
-        .inner_size(1280.0, 860.0)
-        .on_download(|_, event| {
-            match event {
-                DownloadEvent::Requested { url, destination } => {
-                    if let Ok(downloads) = DOWNLOADS.lock()
-                        && let Some(dir) = &downloads.dir
-                    {
-                        let name = destination
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .or_else(|| url.path_segments()?.next_back().map(str::to_string))
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or_else(|| "download".into());
-                        *destination = unique_path(dir.join(name));
-                    }
-                }
-                DownloadEvent::Finished { path, success, .. } => {
-                    if let Ok(mut downloads) = DOWNLOADS.lock() {
-                        downloads.finished.push((path.unwrap_or_default(), success));
-                    }
-                }
-                _ => {}
+        .inner_size(1280.0, 860.0);
+    configure(builder, app).build().map_err(|e| {
+        tr!(
+            "Không mở được cửa sổ Windchill: {e}",
+            "Could not open the Windchill window: {e}"
+        )
+    })
+}
+
+/// Cửa sổ automation đang mở: popup mới nhất trước, cửa sổ chính sau cùng.
+fn windows(app: &AppHandle) -> Vec<WebviewWindow> {
+    let prefix = format!("{LABEL}-popup-");
+    let mut list: Vec<(usize, WebviewWindow)> = app
+        .webview_windows()
+        .into_iter()
+        .filter_map(|(label, window)| {
+            if label == LABEL {
+                Some((0, window))
+            } else {
+                label
+                    .strip_prefix(&prefix)
+                    .and_then(|n| n.parse().ok())
+                    .map(|n| (n, window))
             }
-            true
         })
-        // Trang mở cửa sổ mới (popup): mở ngay trong cửa sổ này để script điều khiển được.
-        .on_new_window(move |url, _| {
-            if let Some(window) = handle.get_webview_window(LABEL) {
-                let _ = window.navigate(url);
-            }
-            NewWindowResponse::Deny
-        })
-        .build()
-        .map_err(|e| {
-            tr!(
-                "Không mở được cửa sổ Windchill: {e}",
-                "Could not open the Windchill window: {e}"
-            )
-        })
+        .collect();
+    list.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    list.into_iter().map(|(_, window)| window).collect()
 }
 
 fn closed() -> String {
@@ -185,6 +280,10 @@ fn closed() -> String {
         "Cửa sổ Windchill đã bị đóng",
         "The Windchill window was closed"
     )
+}
+
+fn main_window(app: &AppHandle) -> Result<WebviewWindow, String> {
+    app.get_webview_window(LABEL).ok_or_else(closed)
 }
 
 /// Chạy JavaScript trong trang và trả kết quả JSON.
@@ -282,32 +381,57 @@ fn current_host(window: &WebviewWindow) -> Option<String> {
         .and_then(host_of)
 }
 
-/// Chờ phần tử hiển thị (và dùng được nếu `usable`). Khi trang đang ở trang đăng nhập
-/// (khác host của script) thì chờ thêm tới `LOGIN_WAIT` để người dùng đăng nhập.
+/// Kiểu nội dung của trang đang mở (rỗng nếu chưa đọc được).
+fn content_type(window: &WebviewWindow) -> String {
+    exec(window, "window.__dhr.contentType()")
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_ascii_lowercase))
+        .unwrap_or_default()
+}
+
+/// Chờ phần tử hiển thị (và dùng được nếu `usable`) ở cửa sổ automation mới nhất có nó;
+/// trả cửa sổ đó. Khi cửa sổ chính đang ở trang đăng nhập (khác host của script) thì
+/// chờ thêm tới `LOGIN_WAIT` để người dùng đăng nhập.
 fn wait_for(
-    window: &WebviewWindow,
+    app: &AppHandle,
     locator: &Locator,
     timeout: Duration,
     usable: bool,
     host: Option<&str>,
     control: &Control,
-) -> Result<(), String> {
+) -> Result<WebviewWindow, String> {
     let started = Instant::now();
     let code = format!("window.__dhr.probe({})", json!(locator));
-    let mut last = Value::Null;
+    let ready = if usable { "usable" } else { "visible" };
+    let mut best = Value::Null;
     loop {
         control.check_cancel()?;
-        if let Ok(probe) = exec(window, &code) {
-            let ready = if usable { "usable" } else { "visible" };
-            if probe
-                .get(ready)
-                .is_some_and(|v| v.as_bool() == Some(true) || v.as_u64().is_some_and(|n| n > 0))
-            {
-                return Ok(());
-            }
-            last = probe;
+        let list = windows(app);
+        if list.is_empty() {
+            return Err(closed());
         }
-        let away = host.is_some_and(|h| current_host(window).is_some_and(|c| c != h));
+        for window in list {
+            if let Ok(probe) = exec(&window, &code) {
+                if probe
+                    .get(ready)
+                    .is_some_and(|v| v.as_bool() == Some(true) || v.as_u64().is_some_and(|n| n > 0))
+                {
+                    return Ok(window);
+                }
+                let score = |p: &Value| {
+                    p.get("visible").and_then(Value::as_u64).unwrap_or(0) * 1000
+                        + p.get("count").and_then(Value::as_u64).unwrap_or(0)
+                };
+                if score(&probe) >= score(&best) {
+                    best = probe;
+                }
+            }
+        }
+        let away = host.is_some_and(|h| {
+            app.get_webview_window(LABEL)
+                .and_then(|w| current_host(&w))
+                .is_some_and(|c| c != h)
+        });
         let limit = if away {
             LOGIN_WAIT.max(timeout)
         } else {
@@ -322,8 +446,8 @@ fn wait_for(
             });
         }
         if started.elapsed() >= limit {
-            let count = last.get("count").and_then(Value::as_u64).unwrap_or(0);
-            let visible = last.get("visible").and_then(Value::as_u64).unwrap_or(0);
+            let count = best.get("count").and_then(Value::as_u64).unwrap_or(0);
+            let visible = best.get("visible").and_then(Value::as_u64).unwrap_or(0);
             let seconds = limit.as_secs();
             return Err(if count == 0 {
                 tr!(
@@ -402,8 +526,97 @@ fn press_enter(window: &WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
+fn ok(result: Value) -> Result<(), String> {
+    if result.get("ok").and_then(Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err(tr!(
+            "phần tử biến mất trước khi thao tác",
+            "the element disappeared before the action"
+        ))
+    }
+}
+
+/// Click rồi chờ file tải xong. Nếu thay vì tải, trình duyệt mở thẳng file (MP3, PDF…
+/// ở popup hoặc cửa sổ chính) thì tải lại chính file đó từ trang đang mở.
+fn download(
+    app: &AppHandle,
+    locator: &Locator,
+    timeout: Duration,
+    host: Option<&str>,
+    control: &Control,
+) -> Result<PathBuf, String> {
+    let window = wait_for(
+        app,
+        locator,
+        Duration::from_secs(30).min(timeout),
+        true,
+        host,
+        control,
+    )?;
+    let before_windows: Vec<String> = windows(app).iter().map(|w| w.label().to_string()).collect();
+    let before = DOWNLOADS.lock().map(|d| d.finished.len()).unwrap_or(0);
+    ok(exec(
+        &window,
+        &format!("window.__dhr.click({})", json!(locator)),
+    )?)?;
+    control.update(|p| p.message = tr!("Đang chờ tải file…", "Waiting for the download…"));
+    let end = Instant::now() + timeout;
+    let mut next_check = Instant::now() + Duration::from_millis(1500);
+    let mut saved: Vec<String> = Vec::new();
+    let result = loop {
+        control.check_cancel()?;
+        let done = DOWNLOADS
+            .lock()
+            .ok()
+            .and_then(|d| d.finished.get(before).cloned());
+        if let Some((path, success)) = done {
+            break if success && path.is_file() {
+                Ok(path)
+            } else {
+                Err(tr!("tải file không thành công", "the download failed"))
+            };
+        }
+        if Instant::now() >= end {
+            break Err(tr!(
+                "không có file nào được tải về sau {} giây",
+                "no file was downloaded after {} seconds",
+                timeout.as_secs()
+            ));
+        }
+        if Instant::now() >= next_check {
+            next_check = Instant::now() + Duration::from_secs(1);
+            for w in windows(app) {
+                let label = w.label().to_string();
+                if saved.contains(&label) {
+                    continue;
+                }
+                let kind = content_type(&w);
+                if !kind.is_empty() && !kind.contains("html") {
+                    saved.push(label);
+                    let _ = exec(&w, "window.__dhr.saveSelf()");
+                }
+            }
+        }
+        std::thread::sleep(POLL);
+    };
+    // Dọn dẹp: đóng popup do bước này mở; cửa sổ chính bị chuyển sang file thì quay lại.
+    for w in windows(app) {
+        if !before_windows.iter().any(|l| l == w.label()) {
+            let _ = w.close();
+        }
+    }
+    if let Ok(main) = main_window(app)
+        && saved.iter().any(|l| l == LABEL)
+    {
+        let _ = exec(&main, "history.back()");
+        let _ = wait_ready(&main, control);
+    }
+    result
+}
+
 fn run_step(
-    window: &WebviewWindow,
+    app: &AppHandle,
     step: &Step,
     vars: &Vars,
     host: Option<&str>,
@@ -418,118 +631,66 @@ fn run_step(
         None
     };
     let target = || json!(locator.as_ref().expect("locator"));
-    let ok = |result: Value| -> Result<(), String> {
-        if result.get("ok").and_then(Value::as_bool) == Some(true) {
-            Ok(())
-        } else {
-            Err(tr!(
-                "phần tử biến mất trước khi thao tác",
-                "the element disappeared before the action"
-            ))
-        }
+    let find = |usable: bool| {
+        wait_for(
+            app,
+            locator.as_ref().expect("locator"),
+            timeout,
+            usable,
+            host,
+            control,
+        )
     };
     match step.action.as_str() {
         "open" => {
-            window.navigate(parse_url(&value)?).map_err(|_| closed())?;
-            wait_ready(window, control)?;
+            let main = main_window(app)?;
+            main.navigate(parse_url(&value)?).map_err(|_| closed())?;
+            wait_ready(&main, control)?;
         }
         "delay" => sleep(
             control,
             Duration::from_secs(value.trim().parse().unwrap_or(1)),
         )?,
-        "wait" => wait_for(
-            window,
-            locator.as_ref().expect("locator"),
-            timeout,
-            false,
-            host,
-            control,
-        )?,
+        "wait" => {
+            find(false)?;
+        }
         "input" => {
-            wait_for(
-                window,
-                locator.as_ref().expect("locator"),
-                timeout,
-                true,
-                host,
-                control,
-            )?;
+            let window = find(true)?;
             ok(exec(
-                window,
+                &window,
                 &format!("window.__dhr.focus({}, true)", target()),
             )?)?;
-            if !value.is_empty()
-                && cdp(window, "Input.insertText", json!({ "text": value })).is_err()
-            {
-                // CDP không dùng được: commit() bên dưới gán giá trị trực tiếp.
+            if !value.is_empty() {
+                // CDP không dùng được thì commit() bên dưới gán giá trị trực tiếp.
+                let _ = cdp(&window, "Input.insertText", json!({ "text": value }));
             }
             ok(exec(
-                window,
+                &window,
                 &format!("window.__dhr.commit({}, {})", target(), json!(value)),
             )?)?;
         }
         "enter" => {
-            wait_for(
-                window,
-                locator.as_ref().expect("locator"),
-                timeout,
-                true,
-                host,
-                control,
-            )?;
+            let window = find(true)?;
             ok(exec(
-                window,
+                &window,
                 &format!("window.__dhr.focus({}, false)", target()),
             )?)?;
-            press_enter(window)?;
+            press_enter(&window)?;
         }
         "click" => {
-            wait_for(
-                window,
-                locator.as_ref().expect("locator"),
-                timeout,
-                true,
-                host,
-                control,
-            )?;
-            ok(exec(window, &format!("window.__dhr.click({})", target()))?)?;
+            let window = find(true)?;
+            ok(exec(&window, &format!("window.__dhr.click({})", target()))?)?;
             sleep(control, Duration::from_millis(400))?;
         }
         "download" => {
-            wait_for(
-                window,
+            let path = download(
+                app,
                 locator.as_ref().expect("locator"),
-                Duration::from_secs(30).min(timeout),
-                true,
+                timeout,
                 host,
                 control,
             )?;
-            let before = DOWNLOADS.lock().map(|d| d.finished.len()).unwrap_or(0);
-            ok(exec(window, &format!("window.__dhr.click({})", target()))?)?;
-            control.update(|p| p.message = tr!("Đang chờ tải file…", "Waiting for the download…"));
-            let end = Instant::now() + timeout;
-            loop {
-                control.check_cancel()?;
-                let done = DOWNLOADS
-                    .lock()
-                    .ok()
-                    .and_then(|d| d.finished.get(before).cloned());
-                if let Some((path, success)) = done {
-                    if !success || !path.is_file() {
-                        return Err(tr!("tải file không thành công", "the download failed"));
-                    }
-                    files.push(path);
-                    break;
-                }
-                if Instant::now() >= end {
-                    return Err(tr!(
-                        "không có file nào được tải về sau {} giây",
-                        "no file was downloaded after {} seconds",
-                        timeout.as_secs()
-                    ));
-                }
-                std::thread::sleep(POLL);
-            }
+            files.push(path);
         }
         other => {
             return Err(tr!(
@@ -541,12 +702,12 @@ fn run_step(
     Ok(())
 }
 
-/// Chạy script cho từng lượt biến; trả các file đã tải về (trong `dir`).
+/// Chạy script cho từng lượt biến; file tải về được lưu theo `target`. Trả đường dẫn các file.
 pub fn run(
     app: &AppHandle,
     script: &Script,
     rounds: &[Vars],
-    dir: &Path,
+    target: DownloadTarget,
     control: &Control,
 ) -> Result<Vec<PathBuf>, String> {
     let start_url = if script.url.trim().is_empty() {
@@ -560,8 +721,15 @@ pub fn run(
         script.url.clone()
     };
     let host = host_of(start_url.trim());
+    std::fs::create_dir_all(&target.dir).map_err(|e| {
+        tr!(
+            "Không tạo được thư mục lưu {}: {e}",
+            "Could not create the save folder {}: {e}",
+            target.dir.display()
+        )
+    })?;
     if let Ok(mut downloads) = DOWNLOADS.lock() {
-        downloads.dir = Some(dir.to_path_buf());
+        downloads.target = Some(target);
     }
     let window = ensure_window(app, None)?;
     let mut files = Vec::new();
@@ -587,23 +755,22 @@ pub fn run(
                 p.step = index + 1;
                 p.message = format!("{} · {}", index + 1, step.label);
             });
-            run_step(&window, step, vars, host.as_deref(), control, &mut files).map_err(
-                |error| {
-                    let context = vars.values().cloned().collect::<Vec<_>>().join(" · ");
-                    tr!(
-                        "{context} · Bước {} «{}»: {error}",
-                        "{context} · Step {} «{}»: {error}",
-                        index + 1,
-                        step.label
-                    )
-                },
-            )?;
+            run_step(app, step, vars, host.as_deref(), control, &mut files).map_err(|error| {
+                let context = vars.values().cloned().collect::<Vec<_>>().join(" · ");
+                tr!(
+                    "{context} · Bước {} «{}»: {error}",
+                    "{context} · Step {} «{}»: {error}",
+                    index + 1,
+                    step.label
+                )
+            })?;
         }
     }
     Ok(files)
 }
 
-/// Tìm thử phần tử và viền đỏ trong cửa sổ Windchill; trả số phần tử hiển thị khớp.
+/// Tìm thử phần tử và viền đỏ trong cửa sổ Windchill (kể cả popup); trả số phần tử
+/// hiển thị khớp.
 pub fn highlight(
     app: &AppHandle,
     url: &str,
@@ -612,19 +779,13 @@ pub fn highlight(
 ) -> Result<u64, String> {
     let locator = compile(element)?;
     let opened = app.get_webview_window(LABEL).is_none();
-    let window = ensure_window(app, if opened { Some(url) } else { None })?;
-    let _ = window.set_focus();
+    let main = ensure_window(app, if opened { Some(url) } else { None })?;
     if opened {
-        wait_ready(&window, control)?;
+        wait_ready(&main, control)?;
     }
-    let _ = wait_for(
-        &window,
-        &locator,
-        Duration::from_secs(5),
-        false,
-        None,
-        control,
-    );
+    let window =
+        wait_for(app, &locator, Duration::from_secs(5), false, None, control).unwrap_or(main);
+    let _ = window.set_focus();
     let result = exec(
         &window,
         &format!("window.__dhr.highlight({})", json!(locator)),
@@ -648,5 +809,24 @@ mod tests {
             substitute("{sku}-{Today} {Document Number}", &vars),
             "SKU1-2026-11-20 {Document Number}"
         );
+    }
+
+    #[test]
+    fn places_downloads_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(safe_file_name("a/b:c?.csv"), "a_b_c_.csv");
+        assert_eq!(safe_file_name(" .. "), "download");
+        let target = DownloadTarget::folder(dir.path());
+        let first = target.path_for("export.csv");
+        std::fs::write(&first, "x").unwrap();
+        assert_eq!(
+            target.path_for("export.csv"),
+            dir.path().join("export (2).csv")
+        );
+        let custom = DownloadTarget {
+            dir: dir.path().to_path_buf(),
+            place: Some(Box::new(|dir, name| dir.join(format!("D1_{name}")))),
+        };
+        assert_eq!(custom.path_for("x.xlsx"), dir.path().join("D1_x.xlsx"));
     }
 }
