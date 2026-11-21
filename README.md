@@ -82,6 +82,7 @@ mã nguồn cần đóng ứng dụng và build lại.
    | Manufacturing Date / Expiry Date | Ngày sản xuất (`Planned Date`) / hạn dùng theo family |
    | Formulas | Công thức Excel, bắt đầu bằng `=` |
    | Custom | Giá trị tùy chỉnh (xem bên dưới) |
+   | SKU Revision | Revision có hiệu lực của SKU trong dữ liệu Windchill (vd `C.33 (Design)` → `C`); thiếu thì không cho in |
 
    Các nguồn Sub-Batch (và Custom dùng sub-batch) cần thứ tự sub-batch. Với các worksheet cùng format
    (vd mỗi sheet là một sub-batch), cấu hình ánh xạ cho một sheet rồi dùng
@@ -141,6 +142,18 @@ nhật?"*:
   bạn kiểm tra, chọn làm version hiện hành rồi lưu.
 - **Không:** app yêu cầu xác nhận *"Bạn chắc chắn muốn sử dụng phiên bản này,
   hãy đảm bảo phiên bản này sẽ không vi phạm quy trình hiện hành."* trước khi in.
+
+Script kiểm tra có thể gồm nhiều bước **Click tải file**, vd hai tìm kiếm đã
+lưu trên Windchill: danh sách SKU và danh sách tài liệu (cùng cột `Number`,
+`Version`, `State`). App gộp cả hai: dữ liệu tài liệu dùng kiểm tra phiên bản
+khi in, dữ liệu SKU dùng cho nguồn ánh xạ **SKU Revision**.
+
+## Nhật ký hoạt động
+
+**Quản trị → Nhật ký** liệt kê các hoạt động trên máy (mở app, lưu cấu hình,
+nhập dữ liệu, xem trước, in, xuất PDF, Windchill, quyết định khi có phiên bản
+mới) kèm thời gian, người dùng Windows và kết quả. Lọc nhanh 24 giờ / 7 ngày /
+30 ngày, hoặc theo một ngày / khoảng ngày, và theo người dùng.
 
 ## Nhập dữ liệu và in
 

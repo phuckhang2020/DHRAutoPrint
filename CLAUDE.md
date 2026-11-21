@@ -34,13 +34,14 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 | `src/i18n.rs` | `tr!("VI", "EN", args)` cho mọi thông báo backend; `set_english`. |
 | `web/app.js`, `web/i18n.js`, `web/index.html` | UI thuần JS (render bằng template string, luôn `e()`/`escapeHtml`), chuỗi giao diện qua `t(key)`; từ điển `[vi, en]` trong `i18n.js`. |
 
-## Mô hình dữ liệu ánh xạ (13 nguồn)
+## Mô hình dữ liệu ánh xạ (14 nguồn)
 
 `text`, `number` (giá trị cố định ở `argument`), `batch`, `sub_batch` (Sub
 Batch Number đầy đủ), `sub_batch_text` (hậu tố sau `<batch>-`), `mixing_batch`
 (Mixing Lot), `batch_quantity`, `sub_batch_quantity`, `issue_date`,
 `manufacturing_date` (Planned Date), `expiry_date`, `formula` (bắt đầu `=`),
-`custom` (`argument` = tên trong `Settings.custom_values`).
+`custom` (`argument` = tên trong `Settings.custom_values`), `sku_revision`
+(revision Released của SKU từ dữ liệu phiên bản; `prepare(..., versions)`, thiếu → lỗi).
 `Mapping.cell` nhận ô `A1` hoặc vùng `A1:D3` (`parse_target`, tối đa
 `MAX_RANGE_CELLS`, không chồng lấn); `excel.ps1` ghi từng ô của vùng, công thức
 fill qua `FormulaR1C1` của ô đầu. Giá trị tùy chỉnh: token `{Tên}`
@@ -57,7 +58,7 @@ giấy (Excel trả khổ mặc định của máy in). JS: `parsePageSetup`/`pa
 Ba nguồn `sub_batch*` cần `sublot_index` (lưu từ 0, UI hiển thị từ 1); sub-batch
 không tồn tại → ô bị xóa trống. `default_value` chỉ còn để đọc cấu hình cũ.
 
-Windchill: `Settings.automation { check, download: Script { url, repeat, steps: Step { label, element, action, value, timeout } }, columns }`; dữ liệu phiên bản ở bảng SQLite `doc_versions` + `version_meta`. Lệnh: `update_versions`, `import_versions_file`, `check_versions`, `download_document`, `automation_*`, `compile_locator`. Frontend: `versionGate()` chạy trước `preview_plan`; `choice()` là hộp thoại nút tùy chỉnh. Đã thử end-to-end trên trang giả lập cục bộ (iframe, id ExtJS, Enter, tải CSV, đổi kích thước cửa sổ); chưa thử trên Windchill thật.
+Windchill: `Settings.automation { check, download: Script { url, repeat, steps: Step { label, element, action, value, timeout } }, columns }`; dữ liệu phiên bản ở bảng SQLite `doc_versions` + `version_meta`. Lệnh: `update_versions`, `import_versions_file`, `check_versions`, `download_document`, `automation_*`, `compile_locator`. Frontend: `versionGate()` chạy trước `preview_plan` (ghi quyết định qua `log_event`); `choice()` là hộp thoại nút tùy chỉnh. Nhật ký: bảng `activity_log`; các lệnh có tác dụng phụ là wrapper `X` gọi `X_run` rồi `log_result`; `query_log(from, to, user)`. Đã thử end-to-end trên trang giả lập cục bộ (iframe, id ExtJS, Enter, tải CSV, đổi kích thước cửa sổ); chưa thử trên Windchill thật.
 
 ## Quy ước bắt buộc
 

@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{DocumentVersion, PageSetup, Part, Settings, parse_expression, token_kind};
 use crate::domain::{Batch, Family, Row, expiration_date, group_rows};
+use crate::versions::DocVersion;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CellWrite {
@@ -182,10 +183,22 @@ fn source_value(
     index: usize,
     family: &Family,
     today: NaiveDate,
+    sku_revision: Option<&str>,
 ) -> Result<Resolved, String> {
     let first = &batch.rows[0];
     Ok(match kind {
         "batch" => Resolved::Text(batch.number.clone()),
+        "sku_revision" => Resolved::Text(
+            sku_revision
+                .ok_or_else(|| {
+                    tr!(
+                        "SKU {} không có phiên bản Released trong dữ liệu Windchill; hãy Cập nhật dữ liệu phiên bản",
+                        "SKU {} has no Released version in the Windchill data; update the version data",
+                        batch.sku
+                    )
+                })?
+                .to_string(),
+        ),
         "mixing_batch" => Resolved::Text(input_value(first, "Mixing Lot", false)?.to_string()),
         "batch_quantity" => Resolved::Number(number(input_value(first, "Batch quantity", true)?)?),
         "sub_batch" | "sub_batch_text" | "sub_batch_quantity" => {
@@ -266,6 +279,7 @@ struct CustomContext<'a> {
     index: usize,
     family: &'a Family,
     today: NaiveDate,
+    sku_revision: Option<&'a str>,
 }
 
 impl CustomContext<'_> {
@@ -283,8 +297,14 @@ impl CustomContext<'_> {
                 Part::Literal(text) => out.push_str(text),
                 Part::Token(token) => {
                     if let Some(kind) = token_kind(token) {
-                        let value =
-                            source_value(kind, self.batch, self.index, self.family, self.today)?;
+                        let value = source_value(
+                            kind,
+                            self.batch,
+                            self.index,
+                            self.family,
+                            self.today,
+                            self.sku_revision,
+                        )?;
                         out.push_str(&if formula {
                             formula_literal(value)
                         } else {
@@ -406,6 +426,7 @@ pub fn prepare(
     revision: i64,
     batches: &[Batch],
     today: NaiveDate,
+    versions: &[DocVersion],
 ) -> Result<Plan, String> {
     settings.validate_draft()?;
     if batches.is_empty() {
@@ -427,6 +448,10 @@ pub fn prepare(
     let mut warnings = BTreeSet::new();
     for batch in &checked {
         let (sku, family) = active(settings, batch)?;
+        // Revision có hiệu lực của SKU (danh sách SKU tải từ Windchill), dùng cho nguồn SKU Revision.
+        let sku_revision =
+            crate::versions::latest(versions, &batch.sku, &settings.automation.columns.states)
+                .map(|v| v.revision.as_str());
         for doc in &sku.documents {
             let v = version(doc)?;
             let context =
@@ -618,6 +643,7 @@ pub fn prepare(
                         index,
                         family,
                         today,
+                        sku_revision,
                     }
                     .resolve(&m.argument)
                     .map_err(|error| context(format!("{}!{}: {error}", m.sheet, m.cell)))?,
@@ -638,7 +664,9 @@ pub fn prepare(
                     }
                     "formula" => ("formula", m.argument.clone()),
                     other => {
-                        match source_value(other, batch, index, family, today).map_err(&context)? {
+                        match source_value(other, batch, index, family, today, sku_revision)
+                            .map_err(&context)?
+                        {
                             Resolved::Text(text) => ("text", text),
                             Resolved::Number(n) => ("number", n),
                             Resolved::Date(d) => ("date", d.to_string()),
@@ -683,8 +711,15 @@ pub fn prepare_today(
     settings: &Settings,
     revision: i64,
     batches: &[Batch],
+    versions: &[DocVersion],
 ) -> Result<Plan, String> {
-    prepare(settings, revision, batches, Local::now().date_naive())
+    prepare(
+        settings,
+        revision,
+        batches,
+        Local::now().date_naive(),
+        versions,
+    )
 }
 
 #[cfg(all(test, windows))]
@@ -780,6 +815,8 @@ mod tests {
                             map("E7", "custom", "Nested", Some(1)),
                             map("E5", "custom", "Dates", None),
                             map("F1:G3", "formula", "=B1", None),
+                            map("H1", "sku_revision", "", None),
+                            map("H2", "custom", "Rev", None),
                         ],
                         ..Default::default()
                     }],
@@ -791,6 +828,7 @@ mod tests {
                 ("Label", "{Batch}/{Sub-Batch (text)} \"{Mixing Batch}\""),
                 ("Nested", "=IF($C$1=\"A\",{Buffer},{Label})"),
                 ("Dates", "={Issue Date}+1"),
+                ("Rev", "Rev {SKU Revision}"),
             ]
             .into_iter()
             .map(|(name, expression)| crate::config::CustomValue {
@@ -814,8 +852,19 @@ mod tests {
             .collect()
         };
         let batches = group_rows(vec![row("B-BA", "120"), row("B-BB", "80")]).unwrap();
+        let version = |number: &str, version: &str, state: &str| DocVersion {
+            number: number.into(),
+            version: version.into(),
+            revision: crate::versions::revision(version),
+            state: state.into(),
+        };
+        let versions = vec![
+            version("SKU", "C.33 (Design)", "Released"),
+            version("SKU", "D.1 (Design)", "In Work"),
+            version("OTHER", "Z.1", "Released"),
+        ];
         let today = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
-        let error = prepare(&config, 1, &batches, today).unwrap_err();
+        let error = prepare(&config, 1, &batches, today, &versions).unwrap_err();
         assert!(error.contains("Sheet1!A6 chưa có giá trị"), "{error}");
         let mut config = config;
         let mappings = &mut config.skus[0].documents[0].versions[0].mappings;
@@ -825,7 +874,7 @@ mod tests {
             .unwrap()
             .argument = "abc".into();
         assert!(
-            prepare(&config, 1, &batches, today)
+            prepare(&config, 1, &batches, today, &versions)
                 .unwrap_err()
                 .contains("không phải số")
         );
@@ -835,7 +884,7 @@ mod tests {
             .find(|m| m.cell == "A6")
             .unwrap()
             .argument = "12.5".into();
-        let plan = prepare(&config, 1, &batches, today).unwrap();
+        let plan = prepare(&config, 1, &batches, today, &versions).unwrap();
         let value = |cell: &str| {
             let w = plan.jobs[0].writes.iter().find(|w| w.cell == cell).unwrap();
             (w.kind.clone(), w.value.clone())
@@ -863,6 +912,18 @@ mod tests {
         assert_eq!(value("E5"), pair("formula", "=DATE(2026,1,1)+1"));
         assert_eq!(value("E6"), pair("text", "B/BA \"M01\""));
         assert_eq!(value("F1:G3"), pair("formula", "=B1"));
+        assert_eq!(value("H1"), pair("text", "C"));
+        assert_eq!(value("H2"), pair("text", "Rev C"));
+        // SKU chưa có bản Released → không cho in.
+        let missing = prepare(
+            &config,
+            1,
+            &batches,
+            NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+            &versions[1..],
+        )
+        .unwrap_err();
+        assert!(missing.contains("SKU SKU"), "{missing}");
         assert_eq!(plan.jobs[0].pages.len(), 1);
         assert_eq!(plan.jobs[0].pages[0].sheet, "Sheet1");
         assert_eq!(plan.jobs[0].pages[0].setup.fit_wide, Some(1));

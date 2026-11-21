@@ -274,6 +274,7 @@ mod tests {
     #[test]
     fn compares_revisions() {
         assert_eq!(revision(" B.3 "), "B");
+        assert_eq!(revision("C.33 (Design)"), "C");
         assert_eq!(revision("A"), "A");
         assert_eq!(compare_revisions("B", "a"), Ordering::Greater);
         assert_eq!(compare_revisions("AA", "Z"), Ordering::Greater);

@@ -34,7 +34,9 @@ pub fn open(path: &std::path::Path) -> Result<Connection, String> {
 fn init(db: &Connection) -> Result<(), String> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, data TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS doc_versions (number TEXT NOT NULL, version TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS version_meta (id INTEGER PRIMARY KEY CHECK(id = 1), fetched_at TEXT NOT NULL, source TEXT NOT NULL);")
+        CREATE TABLE IF NOT EXISTS version_meta (id INTEGER PRIMARY KEY CHECK(id = 1), fetched_at TEXT NOT NULL, source TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS activity_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, ok INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS activity_log_at ON activity_log(at);")
         .map_err(|e| tr!("Không khởi tạo được cơ sở dữ liệu: {e}", "Could not initialise the database: {e}"))
 }
 
@@ -196,6 +198,93 @@ pub fn load_versions(db: &Connection) -> Result<(Vec<DocVersion>, VersionStatus)
     Ok((rows, status))
 }
 
+/// Một dòng nhật ký hoạt động.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// `YYYY-MM-DD HH:MM:SS` theo giờ máy.
+    pub at: String,
+    pub user: String,
+    pub action: String,
+    pub detail: String,
+    pub ok: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct LogPage {
+    pub entries: Vec<LogEntry>,
+    /// Tổng số dòng khớp bộ lọc (có thể lớn hơn số dòng trả về).
+    pub total: usize,
+}
+
+pub fn log_activity(db: &Connection, entry: &LogEntry) -> Result<(), String> {
+    db.execute(
+        "INSERT INTO activity_log (at, user, action, detail, ok) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![entry.at, entry.user, entry.action, entry.detail, entry.ok],
+    )
+    .map(|_| ())
+    .map_err(|e| {
+        tr!(
+            "Không ghi được nhật ký: {e}",
+            "Could not write the activity log: {e}"
+        )
+    })
+}
+
+/// Nhật ký trong khoảng `[from, to]` (chuỗi `YYYY-MM-DD HH:MM:SS`, rỗng = không giới hạn),
+/// người dùng chứa `user` (không phân biệt hoa thường); mới nhất trước, tối đa `limit` dòng.
+pub fn query_log(
+    db: &Connection,
+    from: &str,
+    to: &str,
+    user: &str,
+    limit: usize,
+) -> Result<LogPage, String> {
+    let error = |e: rusqlite::Error| {
+        tr!(
+            "Không đọc được nhật ký: {e}",
+            "Could not read the activity log: {e}"
+        )
+    };
+    let pattern = format!(
+        "%{}%",
+        user.trim()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_")
+    );
+    let filter =
+        "WHERE (?1 = '' OR at >= ?1) AND (?2 = '' OR at <= ?2) AND user LIKE ?3 ESCAPE '\\'";
+    let total: i64 = db
+        .query_row(
+            &format!("SELECT COUNT(*) FROM activity_log {filter}"),
+            params![from, to, pattern],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    let mut statement = db
+        .prepare(&format!(
+            "SELECT at, user, action, detail, ok FROM activity_log {filter} ORDER BY at DESC, id DESC LIMIT ?4"
+        ))
+        .map_err(error)?;
+    let entries = statement
+        .query_map(params![from, to, pattern, limit as i64], |row| {
+            Ok(LogEntry {
+                at: row.get(0)?,
+                user: row.get(1)?,
+                action: row.get(2)?,
+                detail: row.get(3)?,
+                ok: row.get(4)?,
+            })
+        })
+        .map_err(error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(error)?;
+    Ok(LogPage {
+        entries,
+        total: usize::try_from(total).unwrap_or(0),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -209,6 +298,38 @@ mod tests {
         assert_eq!(saved.revision, 1);
         assert!(save(&mut db, &first).is_err());
         assert_eq!(load(&db).unwrap().revision, 1);
+    }
+
+    #[test]
+    fn filters_activity_log() {
+        let db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        let entry = |at: &str, user: &str| LogEntry {
+            at: at.into(),
+            user: user.into(),
+            action: "print".into(),
+            detail: String::new(),
+            ok: true,
+        };
+        for (at, user) in [
+            ("2026-11-01 08:00:00", "an@PC1"),
+            ("2026-11-20 08:00:00", "binh@PC2"),
+            ("2026-11-20 17:30:00", "An@PC1"),
+            ("2026-11-21 09:00:00", "a_b@PC3"),
+        ] {
+            log_activity(&db, &entry(at, user)).unwrap();
+        }
+        let all = query_log(&db, "", "", "", 10).unwrap();
+        assert_eq!(all.total, 4);
+        assert_eq!(all.entries[0].at, "2026-11-21 09:00:00");
+        let day = query_log(&db, "2026-11-20 00:00:00", "2026-11-20 23:59:59", "", 10).unwrap();
+        assert_eq!(day.total, 2);
+        let user = query_log(&db, "", "", "an", 10).unwrap();
+        assert_eq!(user.total, 2);
+        // "_" là ký tự thường, không phải ký tự đại diện của LIKE.
+        assert_eq!(query_log(&db, "", "", "a_", 10).unwrap().total, 1);
+        let limited = query_log(&db, "", "", "", 1).unwrap();
+        assert_eq!((limited.total, limited.entries.len()), (4, 1));
     }
 
     #[test]

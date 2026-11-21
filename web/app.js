@@ -13,6 +13,7 @@ const state = {
   ready: false, loading: true, loadError: "",
   templateSheets: {}, printers: null, printersError: "", target: "printer:", skipRevisionHistory: true,
   versionStatus: null, automationRunning: false, progress: null, compiled: {},
+  log: { preset: "24h", from: "", to: "", user: "", page: null, loading: false, error: "" },
 };
 try { state.target = localStorage.getItem("dhr-target") || "printer:"; } catch (error) { console.error("Không đọc được đích in:", error); }
 try { state.skipRevisionHistory = localStorage.getItem("dhr-skip-revision-history") !== "false"; } catch (error) { console.error("Không đọc được tuỳ chọn Revision History:", error); }
@@ -22,7 +23,7 @@ const sourceKinds = [
   ["text", "Text"], ["number", "Number"], ["batch", "Batch"], ["sub_batch", "Sub-Batch"], ["sub_batch_text", "Sub-Batch (text)"],
   ["mixing_batch", "Mixing Batch"], ["batch_quantity", "Batch Quantity"], ["sub_batch_quantity", "Sub-Batch Quantity"],
   ["issue_date", "Issue Date"], ["manufacturing_date", "Manufacturing Date"], ["expiry_date", "Expiry Date"], ["formula", "Formulas"],
-  ["custom", "Custom"],
+  ["custom", "Custom"], ["sku_revision", "SKU Revision"],
 ];
 // Nguồn mặc định dùng được làm token {Tên} trong giá trị tùy chỉnh (giống TOKEN_SOURCES trong config.rs).
 const tokenSources = sourceKinds.filter(([kind]) => !["text", "number", "formula", "custom"].includes(kind));
@@ -536,20 +537,68 @@ async function versionGate() {
       return versionGate();
     }
     if (answer !== "continue") return false;
+    logEvent("version_stale_continue", result.fetched_at ? `${t("ver.staleTitle")} (${result.fetched_at})` : t("ver.noneText"));
   }
   for (const issue of result.newer) {
     const label = `${issue.document}${issue.name ? ` · ${issue.name}` : ""}`;
     const first = await choice(t("ver.newerTitle"), t("ver.newerText", { document: label, configured: issue.configured, latest: issue.latest_version, state: issue.state }), [["no", t("common.no")], ["yes", t("common.yes")]], false);
-    if (first === "yes") { await updateDocument(issue); return false; }
-    if (first !== "no") return false;
+    const detail = `${issue.sku} · ${issue.document} · ${issue.configured} → ${issue.latest_version} (${issue.state})`;
+    if (first === "yes") { logEvent("version_update_chosen", detail); await updateDocument(issue); return false; }
+    if (first !== "no") { logEvent("version_cancelled", detail); return false; }
     const second = await choice(t("ver.confirmTitle"), t("ver.confirmText", { document: issue.document, configured: issue.configured }), [["use", t("ver.useAnyway")]]);
-    if (second !== "use") return false;
+    if (second !== "use") { logEvent("version_cancelled", detail); return false; }
+    logEvent("version_old_confirmed", detail);
   }
   if (result.missing.length) {
     const answer = await choice(t("ver.missingTitle"), t("ver.missingText", { documents: result.missing.join(", ") }), [["continue", t("ver.continue")]]);
     if (answer !== "continue") return false;
+    logEvent("version_missing_continue", result.missing.join(", "));
   }
   return true;
+}
+
+// Ghi quyết định của người dùng vào nhật ký (không chặn luồng nếu lỗi).
+function logEvent(action, detail) {
+  invoke("log_event", { action, detail }).catch((error) => console.error("Không ghi được nhật ký:", error));
+}
+
+// ------------------------------------------------------------- Nhật ký
+const localStamp = (date) => date.toLocaleString("sv-SE").replace("T", " ");
+function logRange() {
+  const { preset, from, to } = state.log;
+  if (preset) {
+    const hours = { "24h": 24, "7d": 24 * 7, "30d": 24 * 30 }[preset];
+    return { from: localStamp(new Date(Date.now() - hours * 3600 * 1000)), to: "" };
+  }
+  return { from: from ? `${from} 00:00:00` : "", to: to || from ? `${to || from} 23:59:59` : "" };
+}
+async function loadLog() {
+  const range = logRange();
+  state.log.loading = true; state.log.error = "";
+  try { state.log.page = await invoke("query_log", { from: range.from, to: range.to, user: state.log.user }); }
+  catch (error) { state.log.error = String(error); state.log.page = null; }
+  finally { state.log.loading = false; if (state.page === "admin" && state.tab === "log") render(); }
+}
+const logActionLabel = (action) => {
+  const key = `log.${action}`;
+  const label = t(key);
+  return label === key ? action : label;
+};
+function logPage() {
+  const log = state.log;
+  const preset = (value, label) => `<button type="button" class="button ${log.preset === value ? "primary" : "secondary"} small" data-action="log-preset" data-value="${value}">${e(label)}</button>`;
+  const rows = (log.page?.entries || []).map((entry) => `<tr class="${entry.ok ? "" : "log-error"}"><td class="code nowrap">${e(entry.at)}</td><td>${e(entry.user)}</td><td>${e(logActionLabel(entry.action))}</td><td class="log-detail">${e(entry.detail)}</td><td>${entry.ok ? `<span class="pill">${e(t("log.ok"))}</span>` : `<span class="pill danger">${e(t("log.failed"))}</span>`}</td></tr>`);
+  const count = log.page ? t("log.count", { shown: log.page.entries.length, total: log.page.total }) : "";
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t("log.title"))}</h2><p>${e(t("log.text"))}</p></div>${button(log.loading ? t("log.loading") : t("log.refresh"), "log-refresh", "secondary small", log.loading ? "disabled" : "")}</div>
+    <div class="log-filters">
+      <div class="actions">${preset("24h", t("log.last24h"))}${preset("7d", t("log.last7d"))}${preset("30d", t("log.last30d"))}</div>
+      <label class="field">${e(t("log.from"))}<input type="date" data-scope="log" data-field="from" value="${e(log.from)}"></label>
+      <label class="field">${e(t("log.to"))}<input type="date" data-scope="log" data-field="to" value="${e(log.to)}"></label>
+      <label class="field">${e(t("log.user"))}<input data-scope="log" data-field="user" value="${e(log.user)}" placeholder="${e(t("log.userPlaceholder"))}"></label>
+    </div>
+    ${log.error ? `<div class="banner error">${e(log.error)}</div>` : ""}
+    ${table([t("log.at"), t("log.user"), t("log.action"), t("log.detail"), t("log.result")], rows, t("log.none"))}
+    <p class="help">${e(count)}</p></div>`;
 }
 
 function overview() {
@@ -734,8 +783,8 @@ function customPage() {
 
 function adminPage() {
   return `${heading(t("admin.kicker"), t("page.admin"), t("admin.description"), `<span id="dirty-badge" class="pill ${state.dirty ? "warn" : "muted"}">${e(state.dirty ? t("admin.unsaved") : t("admin.saved"))}</span>${button(t("admin.save"), "save", "primary", state.working ? "disabled" : "")}`)}
-    <div class="tabs"><button class="${state.tab === "sku" ? "active" : ""}" data-action="tab-sku">${e(t("admin.tabSku"))}</button><button class="${state.tab === "family" ? "active" : ""}" data-action="tab-family">${e(t("admin.tabFamily"))}</button><button class="${state.tab === "custom" ? "active" : ""}" data-action="tab-custom">${e(t("admin.tabCustom"))}</button><button class="${state.tab === "windchill" ? "active" : ""}" data-action="tab-windchill">Windchill</button></div>
-    ${state.tab === "sku" ? `<div class="admin-layout">${skuList()}${skuDetails()}</div>` : state.tab === "custom" ? customPage() : state.tab === "windchill" ? windchillPage() : familyPage()}`;
+    <div class="tabs"><button class="${state.tab === "sku" ? "active" : ""}" data-action="tab-sku">${e(t("admin.tabSku"))}</button><button class="${state.tab === "family" ? "active" : ""}" data-action="tab-family">${e(t("admin.tabFamily"))}</button><button class="${state.tab === "custom" ? "active" : ""}" data-action="tab-custom">${e(t("admin.tabCustom"))}</button><button class="${state.tab === "windchill" ? "active" : ""}" data-action="tab-windchill">Windchill</button><button class="${state.tab === "log" ? "active" : ""}" data-action="tab-log">${e(t("admin.tabLog"))}</button></div>
+    ${state.tab === "sku" ? `<div class="admin-layout">${skuList()}${skuDetails()}</div>` : state.tab === "custom" ? customPage() : state.tab === "windchill" ? windchillPage() : state.tab === "log" ? logPage() : familyPage()}`;
 }
 
 // Cập nhật các chuỗi tĩnh trong index.html theo ngôn ngữ hiện tại.
@@ -785,6 +834,9 @@ async function action(name, node) {
     case "tab-family": state.tab = "family"; break;
     case "tab-custom": state.tab = "custom"; break;
     case "tab-windchill": state.tab = "windchill"; break;
+    case "tab-log": state.tab = "log"; loadLog(); break;
+    case "log-refresh": loadLog(); break;
+    case "log-preset": state.log.preset = node.dataset.value; state.log.from = ""; state.log.to = ""; loadLog(); break;
     case "update-versions": await updateVersions(); break;
     case "import-versions": {
       const status = await invoke("import_versions_file");
@@ -821,20 +873,25 @@ async function action(name, node) {
     case "script-test": {
       const kind = node.dataset.script;
       const sku = selectedSku(); const doc = selectedDoc();
+      const script = automation()[kind];
+      const used = new Set(tokensOf([script.url, ...script.steps.map((step) => step.value)].join(" ")).map((token) => token.toLowerCase()));
       const fields = [
         { name: "SKU", label: "{SKU}", value: sku?.code || "", required: false },
         { name: "Document Number", label: "{Document Number}", value: doc?.number || "", required: false },
         { name: "Version", label: "{Version}", value: doc?.active_version || "", required: false },
         { name: "Revision", label: "{Revision}", value: (doc?.active_version || "").split(".")[0], required: false },
-      ];
+      ].filter((f) => used.has(f.name.toLowerCase()));
+      const start = (sample) => {
+        const a = automation();
+        runAutomation(() => invoke("automation_test", { kind, script: a[kind], columns: a.columns, sample }))
+          .then((result) => toast(kind === "check" ? t("auto.testCheckDone", { files: result.files.join(", "), rows: result.rows }) : t("auto.testDownloadDone", { files: result.files.join(", ") })))
+          .catch((error) => toast(error, true));
+      };
+      // Script không dùng biến (vd tìm kiếm đã lưu trong Windchill): chạy ngay, không hỏi.
+      if (!fields.length) { start({}); return; }
       dialog(t("auto.testTitle"), t("auto.testText"), fields, (data) => {
         const sample = Object.fromEntries(Object.entries(data).filter(([, value]) => value));
-        const a = automation();
-        setTimeout(() => {
-          runAutomation(() => invoke("automation_test", { kind, script: a[kind], columns: a.columns, sample }))
-            .then((result) => toast(kind === "check" ? t("auto.testCheckDone", { files: result.files.join(", "), rows: result.rows }) : t("auto.testDownloadDone", { files: result.files.join(", ") })))
-            .catch((error) => toast(error, true));
-        });
+        setTimeout(() => start(sample));
       }); return;
     }
     case "select-custom": state.custom = indexOf(node); state.customCaret = null; break;
@@ -1177,6 +1234,11 @@ document.addEventListener("change", (event) => {
   }
   else if (node.dataset.scope === "version" && node.dataset.field === "version") render();
   else if (node.dataset.scope === "step" && ["action", "element"].includes(node.dataset.field)) render();
+  else if (node.dataset.scope === "log") {
+    state.log[node.dataset.field] = node.value.trim();
+    if (node.dataset.field !== "user") state.log.preset = state.log.from || state.log.to ? "" : "24h";
+    loadLog();
+  }
   else if (node.dataset.scope === "selection" && node.dataset.field === "insert-token") {
     const custom = state.settings.custom_values[state.custom];
     const area = $("#custom-expression");

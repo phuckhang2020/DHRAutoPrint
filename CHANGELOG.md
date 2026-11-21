@@ -23,6 +23,15 @@ bản theo [Semantic Versioning](https://semver.org/lang/vi/).
   vào thư mục template của tài liệu, tên bắt đầu bằng mã tài liệu.
 - Hỗ trợ trang tải qua cửa sổ phụ (popup giữ liên kết với trang gốc, thao tác
   được nút trong popup) và link mở thẳng file ở tên miền khác (MP3, PDF…).
+- Script kiểm tra có thể tải nhiều file export (vd tìm kiếm đã lưu cho danh sách
+  SKU và danh sách tài liệu); app gộp tất cả. Chạy thử chỉ hỏi biến script dùng.
+- Nguồn ánh xạ mới **SKU Revision**: revision có hiệu lực của SKU từ dữ liệu
+  Windchill (vd `C.33 (Design)` → `C`); SKU không có bản có hiệu lực thì không
+  cho in. Dùng được trong Giá trị tùy chỉnh qua `{SKU Revision}`.
+- Tab **Nhật ký** trong Quản trị: ghi mở app, lưu cấu hình, nhập dữ liệu, xem
+  trước, in, xuất PDF, hoạt động Windchill và quyết định khi có phiên bản mới
+  (kèm người dùng Windows); lọc 24 giờ / 7 ngày / 30 ngày, theo ngày hoặc
+  khoảng ngày, theo người dùng.
 
 ## [0.4.0] - 2026-11-20
 

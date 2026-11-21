@@ -57,8 +57,9 @@ fn invalidate(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-#[tauri::command]
-fn import_excel(state: tauri::State<'_, AppState>) -> Result<Option<Vec<domain::Batch>>, String> {
+fn import_excel_run(
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<Vec<domain::Batch>>, String> {
     let path = rfd::FileDialog::new()
         .add_filter("Excel", &["xlsx"])
         .pick_file();
@@ -69,8 +70,7 @@ fn import_excel(state: tauri::State<'_, AppState>) -> Result<Option<Vec<domain::
         .transpose()
 }
 
-#[tauri::command]
-fn import_paste(
+fn import_paste_run(
     state: tauri::State<'_, AppState>,
     text: String,
 ) -> Result<Vec<domain::Batch>, String> {
@@ -98,8 +98,7 @@ fn load_settings(app: tauri::AppHandle) -> Result<storage::SavedSettings, String
     storage::load(&database(&app)?)
 }
 
-#[tauri::command]
-fn save_settings(
+fn save_settings_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     value: storage::SavedSettings,
@@ -213,8 +212,7 @@ struct Preview {
     printer_warning: String,
 }
 
-#[tauri::command(async)]
-fn preview_plan(
+fn preview_plan_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     batches: Vec<domain::Batch>,
@@ -223,7 +221,8 @@ fn preview_plan(
     let _operation = operation(&state)?;
     invalidate(&state)?;
     let saved = storage::load(&database(&app)?)?;
-    let plan = jobs::prepare_today(&saved.settings, saved.revision, &batches)?;
+    let (versions, _) = storage::load_versions(&database(&app)?)?;
+    let plan = jobs::prepare_today(&saved.settings, saved.revision, &batches, &versions)?;
     let result = excel::execute(&plan, &target, excel::Mode::Validate)?;
     if !result.ok {
         return Err(format!("{}: {}", result.current, result.error));
@@ -251,8 +250,7 @@ fn preview_plan(
     })
 }
 
-#[tauri::command(async)]
-fn print_preview(
+fn print_preview_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     pdf_folder: Option<String>,
@@ -467,8 +465,7 @@ struct TestResult {
 }
 
 /// Chạy thử script đang soạn (chưa lưu) với biến mẫu; file tải về bị xóa sau đó.
-#[tauri::command(async)]
-fn automation_test(
+fn automation_test_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     kind: String,
@@ -507,8 +504,7 @@ fn automation_test(
     })
 }
 
-#[tauri::command(async)]
-fn update_versions(
+fn update_versions_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<UpdateResult, String> {
@@ -542,8 +538,9 @@ fn update_versions(
     })
 }
 
-#[tauri::command(async)]
-fn import_versions_file(app: tauri::AppHandle) -> Result<Option<storage::VersionStatus>, String> {
+fn import_versions_file_run(
+    app: tauri::AppHandle,
+) -> Result<Option<storage::VersionStatus>, String> {
     let Some(path) = rfd::FileDialog::new()
         .add_filter("Excel / CSV", &["xlsx", "xls", "xlsm", "csv", "txt"])
         .pick_file()
@@ -588,8 +585,7 @@ struct DownloadedDocument {
 
 /// Tải tài liệu mới bằng script tải và lưu vào thư mục template của version hiện hành
 /// (không ghi đè file có sẵn).
-#[tauri::command(async)]
-fn download_document(
+fn download_document_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     sku: String,
@@ -701,9 +697,264 @@ fn download_document(
     })
 }
 
+// ---------------------------------------------------------------- Nhật ký hoạt động
+
+/// Người dùng Windows hiện tại (kèm tên máy) để ghi nhật ký.
+fn current_user() -> String {
+    let user = std::env::var("USERNAME").unwrap_or_else(|_| "?".into());
+    match std::env::var("COMPUTERNAME") {
+        Ok(computer) if !computer.is_empty() => format!("{user}@{computer}"),
+        _ => user,
+    }
+}
+
+/// Ghi một dòng nhật ký; lỗi ghi nhật ký không làm hỏng thao tác chính.
+fn log(app: &tauri::AppHandle, action: &str, detail: impl Into<String>, ok: bool) {
+    let entry = storage::LogEntry {
+        at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        user: current_user(),
+        action: action.into(),
+        detail: detail.into(),
+        ok,
+    };
+    if let Err(error) = database(app).and_then(|db| storage::log_activity(&db, &entry)) {
+        eprintln!("{error}");
+    }
+}
+
+/// Ghi kết quả của một lệnh: thành công thì ghi `detail`, lỗi thì ghi thông báo lỗi.
+fn log_result<T>(
+    app: &tauri::AppHandle,
+    action: &str,
+    result: &Result<T, String>,
+    detail: impl FnOnce(&T) -> Option<String>,
+) {
+    match result {
+        Ok(value) => {
+            if let Some(detail) = detail(value) {
+                log(app, action, detail, true);
+            }
+        }
+        Err(error) => log(app, action, error.clone(), false),
+    }
+}
+
+#[tauri::command]
+fn import_excel(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<Vec<domain::Batch>>, String> {
+    let result = import_excel_run(state);
+    log_result(&app, "import_file", &result, |batches| {
+        batches.as_ref().map(|b| batch_summary(b))
+    });
+    result
+}
+
+#[tauri::command]
+fn import_paste(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    text: String,
+) -> Result<Vec<domain::Batch>, String> {
+    let result = import_paste_run(state, text);
+    log_result(&app, "import_paste", &result, |b| Some(batch_summary(b)));
+    result
+}
+
+fn batch_summary(batches: &[domain::Batch]) -> String {
+    let names: Vec<_> = batches
+        .iter()
+        .map(|b| format!("{} ({})", b.number, b.sku))
+        .collect();
+    format!("{} batch: {}", batches.len(), names.join(", "))
+}
+
+#[tauri::command]
+fn save_settings(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    value: storage::SavedSettings,
+) -> Result<storage::SavedSettings, String> {
+    let result = save_settings_run(app.clone(), state, value);
+    log_result(&app, "save_settings", &result, |saved| {
+        Some(format!("revision {}", saved.revision))
+    });
+    result
+}
+
+fn jobs_summary(plan: &jobs::Plan) -> String {
+    plan.jobs
+        .iter()
+        .map(|j| format!("{} · {} {}", j.batch, j.document, j.version))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+#[tauri::command(async)]
+fn preview_plan(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    batches: Vec<domain::Batch>,
+    target: excel::Target,
+) -> Result<Preview, String> {
+    let result = preview_plan_run(app.clone(), state, batches, target);
+    log_result(&app, "preview", &result, |preview| {
+        Some(format!(
+            "{} → {}",
+            jobs_summary(&preview.plan),
+            preview.printer
+        ))
+    });
+    result
+}
+
+#[tauri::command(async)]
+fn print_preview(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    pdf_folder: Option<String>,
+) -> Result<excel::ExcelResult, String> {
+    let action = if pdf_folder.is_some() {
+        "export_pdf"
+    } else {
+        "print"
+    };
+    let folder = pdf_folder.clone().unwrap_or_default();
+    let result = print_preview_run(app.clone(), state, pdf_folder);
+    match &result {
+        Ok(r) => {
+            let mut detail = if action == "print" {
+                format!("{} · {}", r.printer, r.sent.join("; "))
+            } else {
+                format!("{folder} · {}", r.sent.join("; "))
+            };
+            if !r.ok {
+                detail = format!("{detail} · {} {}", r.current, r.error);
+            }
+            log(&app, action, detail, r.ok);
+        }
+        Err(error) => log(&app, action, error.clone(), false),
+    }
+    result
+}
+
+#[tauri::command(async)]
+fn automation_test(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    kind: String,
+    script: Script,
+    columns: ExportColumns,
+    sample: Vars,
+) -> Result<TestResult, String> {
+    let label = kind.clone();
+    let result = automation_test_run(app.clone(), state, kind, script, columns, sample);
+    log_result(&app, "automation_test", &result, |r| {
+        Some(format!(
+            "{label} · {} · {} rows",
+            r.files.join(", "),
+            r.rows
+        ))
+    });
+    result
+}
+
+#[tauri::command(async)]
+fn update_versions(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<UpdateResult, String> {
+    let result = update_versions_run(app.clone(), state);
+    log_result(&app, "update_versions", &result, |r| {
+        Some(format!(
+            "{} rows · {} · {}",
+            r.status.count,
+            r.folder,
+            r.files.join(", ")
+        ))
+    });
+    result
+}
+
+#[tauri::command(async)]
+fn import_versions_file(app: tauri::AppHandle) -> Result<Option<storage::VersionStatus>, String> {
+    let result = import_versions_file_run(app.clone());
+    log_result(&app, "import_versions", &result, |status| {
+        status.as_ref().map(|s| format!("{} rows", s.count))
+    });
+    result
+}
+
+#[tauri::command(async)]
+fn download_document(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    sku: String,
+    document: String,
+) -> Result<DownloadedDocument, String> {
+    let label = format!("{sku} · {document}");
+    let result = download_document_run(app.clone(), state, sku, document);
+    match &result {
+        Ok(d) => log(
+            &app,
+            "download_document",
+            format!("{label} · {} · {}", d.version, d.path),
+            true,
+        ),
+        Err(error) => log(
+            &app,
+            "download_document",
+            format!("{label} · {error}"),
+            false,
+        ),
+    }
+    result
+}
+
+/// Hoạt động giao diện được phép ghi (quyết định khi kiểm tra phiên bản trước khi in).
+const UI_EVENTS: &[&str] = &[
+    "version_update_chosen",
+    "version_old_confirmed",
+    "version_cancelled",
+    "version_stale_continue",
+    "version_missing_continue",
+];
+
+#[tauri::command(async)]
+fn log_event(app: tauri::AppHandle, action: String, detail: String) -> Result<(), String> {
+    if !UI_EVENTS.contains(&action.as_str()) {
+        return Err(tr!(
+            "Hoạt động nhật ký không hợp lệ: {action}",
+            "Invalid log activity: {action}"
+        ));
+    }
+    log(&app, &action, detail, true);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn query_log(
+    app: tauri::AppHandle,
+    from: String,
+    to: String,
+    user: String,
+) -> Result<storage::LogPage, String> {
+    storage::query_log(&database(&app)?, &from, &to, &user, 1000)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
+        .setup(|app| {
+            log(
+                app.handle(),
+                "app_start",
+                format!("v{}", env!("CARGO_PKG_VERSION")),
+                true,
+            );
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             set_language,
             import_excel,
@@ -728,7 +979,9 @@ fn main() {
             import_versions_file,
             version_status,
             check_versions,
-            download_document
+            download_document,
+            log_event,
+            query_log
         ])
         .run(tauri::generate_context!())
         .expect("Không thể khởi động DHR Auto Print");

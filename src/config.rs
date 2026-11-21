@@ -373,6 +373,7 @@ pub const KINDS: &[&str] = &[
     "expiry_date",
     "formula",
     "custom",
+    "sku_revision",
 ];
 
 /// Nguồn mặc định dùng được làm token `{Tên}` trong giá trị tùy chỉnh.
@@ -386,6 +387,7 @@ pub const TOKEN_SOURCES: &[(&str, &str)] = &[
     ("Issue Date", "issue_date"),
     ("Manufacturing Date", "manufacturing_date"),
     ("Expiry Date", "expiry_date"),
+    ("SKU Revision", "sku_revision"),
 ];
 
 /// Số ô tối đa của một vùng ánh xạ (Excel được điều khiển từng ô qua COM).
