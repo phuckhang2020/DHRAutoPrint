@@ -214,6 +214,23 @@ pub struct PageSetupResult {
     pub missing: Vec<String>,
     pub warnings: Vec<String>,
     pub error: String,
+    /// Định dạng các ô được yêu cầu.
+    #[serde(default)]
+    pub formats: Vec<CellFormatRead>,
+}
+
+/// Một ô cần đọc định dạng.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CellRef {
+    pub sheet: String,
+    pub cell: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct CellFormatRead {
+    pub sheet: String,
+    pub cell: String,
+    pub format: crate::config::CellFormat,
 }
 
 #[derive(Serialize)]
@@ -221,10 +238,15 @@ struct PageSetupRequest<'a> {
     lang: &'a str,
     path: String,
     sheets: &'a [String],
+    cells: &'a [CellRef],
 }
 
 /// Đọc thiết lập trang của các worksheet từ một bản sao tạm của workbook.
-pub fn read_page_setup(path: &Path, sheets: &[String]) -> Result<PageSetupResult, String> {
+pub fn read_page_setup(
+    path: &Path,
+    sheets: &[String],
+    cells: &[CellRef],
+) -> Result<PageSetupResult, String> {
     check_workbook(path)?;
     let temp = tempfile::Builder::new()
         .prefix("dhr-page-")
@@ -250,6 +272,7 @@ pub fn read_page_setup(path: &Path, sheets: &[String]) -> Result<PageSetupResult
             .ok_or(tr!("Đường dẫn tạm không hợp lệ", "Invalid temporary path"))?
             .into(),
         sheets,
+        cells,
     };
     let output = run_script(
         temp.path(),

@@ -55,10 +55,16 @@ Thiết lập trang: `PrintSheet.page: Option<PageSetup>` (`config.rs`, `serde(d
 ghi ô (Fit 1 trang ngang + ngắt dòng thủ công đã kiểm chứng Excel giữ ngắt).
 `page_setup.ps1` chỉ lấy ngắt thủ công (`xlPageBreakManual`) và không đọc khổ
 giấy (Excel trả khổ mặc định của máy in). JS: `parsePageSetup`/`pageSummary`.
+Định dạng ô: `Mapping.format: Option<CellFormat>` → `CellWrite.style` →
+`Set-CellStyle` trong `excel.ps1` (áp theo từng MergeArea; vùng cắt ngang ô gộp
+làm Excel đặt font sai; bỏ `number_format` với ô `date`). `page_setup.ps1` nhận
+`cells` và trả `formats` (`Get-CellFormat`). JS: `formatFields`/`parseFormat`/
+`formatSummary`. Định dạng ngày Family: `dd/mm/yyyy | mm/dd/yyyy | yyyy/mm/dd`
+(`yyyy-mm-dd` cũ được migrate); `jobs::excel_date_format` escape `/`.
 Ba nguồn `sub_batch*` cần `sublot_index` (lưu từ 0, UI hiển thị từ 1); sub-batch
 không tồn tại → ô bị xóa trống. `default_value` chỉ còn để đọc cấu hình cũ.
 
-Windchill: `Settings.automation { check, download: Script { url, repeat, steps: Step { label, element, action, value, timeout } }, columns }`; dữ liệu phiên bản ở bảng SQLite `doc_versions` + `version_meta`. Lệnh: `update_versions`, `import_versions_file`, `check_versions`, `download_document`, `automation_*`, `compile_locator`. Frontend: `versionGate()` chạy trước `preview_plan` (ghi quyết định qua `log_event`); `choice()` là hộp thoại nút tùy chỉnh. Nhật ký: bảng `activity_log`; các lệnh có tác dụng phụ là wrapper `X` gọi `X_run` rồi `log_result`; `query_log(from, to, user)`. Đã thử end-to-end trên trang giả lập cục bộ (iframe, id ExtJS, Enter, tải CSV, đổi kích thước cửa sổ); chưa thử trên Windchill thật.
+Windchill: `Settings.automation { sku_check (alias cũ `check`), doc_check, download: Script { url, repeat, steps: Step { label, element, action, value, timeout }, columns: Option<ExportColumns> }, update: UpdatePolicy { mode, times }, export_folder }`; `automation.columns` cũ chỉ đọc, `Settings::migrate` chép vào hai script kiểm tra. `VersionKind = sku | document`: dữ liệu ở bảng SQLite `doc_versions(kind)` + `version_sources(kind)` (bản cũ `version_meta` được chuyển thành `sku` trong `storage::init`). SKU data → nguồn `sku_revision`; document data → `versions::check`, `download_document`, `versions::overview` (tab Document Version, status available/update/missing). Lệnh: `update_versions(kind)`, `import_versions_file(kind)`, `version_status` (`{sku, document}`), `version_table(kind)`, `check_versions`, `download_document`, `automation_*`, `compile_locator`. Trang `versions` (nav "Quản lý phiên bản", `versionsPage()`, `state.versionTab`) chứa 2 bảng. Bước `close` chỉ được là bước cuối; `runner::run` đóng mọi cửa sổ automation sau khi tất cả lượt thành công. Chế độ cập nhật `manual_all | manual_each | auto_startup | auto_schedule` chạy phía JS (`autoUpdateTick` mỗi 30 giây, theo cấu hình đã lưu). Frontend: `versionGate()` chạy trước `preview_plan` (ghi quyết định qua `log_event`); `choice()` là hộp thoại nút tùy chỉnh. Nhật ký: bảng `activity_log`; các lệnh có tác dụng phụ là wrapper `X` gọi `X_run` rồi `log_result`; `query_log(from, to, user)`. Đã thử end-to-end trên trang giả lập cục bộ (iframe, id ExtJS, Enter, tải CSV, đổi kích thước cửa sổ); chưa thử trên Windchill thật.
 
 ## Quy ước bắt buộc
 
@@ -91,7 +97,6 @@ hoặc commit message. Có thể dùng chúng trên máy để kiểm thử th�
 
 ## Việc còn mở
 
-- Cần người dùng thử tay toàn bộ giao diện song ngữ, tính năng sao chép ánh xạ và
-  Nhân bản SKU / Sao chép tài liệu (`cloneDocument` trong `web/app.js`), và
-  tính năng v0.5.0 Windchill trên hệ thống thật (đăng nhập SSO, script kiểm
-  tra/tải, hai hộp thoại cảnh báo phiên bản).
+- v1.0.0 (2026-11-23) đã được người dùng thử OK trên máy công ty, gồm Windchill
+  thật (hai script kiểm tra SKU/tài liệu, Quản lý phiên bản, định dạng ô).
+- Còn ít được thử: chế độ cập nhật tự động hẹn giờ và tự động khi mở app.

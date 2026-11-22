@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use dhr_auto_print::automation::runner::{self, Vars};
-use dhr_auto_print::config::{ExportColumns, Script};
+use dhr_auto_print::config::{ExportColumns, Script, VersionKind};
 use dhr_auto_print::tr;
 use dhr_auto_print::{domain, excel, i18n, input, jobs, storage, versions};
 use serde::Serialize;
@@ -176,6 +176,7 @@ fn read_page_setup(
     state: tauri::State<'_, AppState>,
     path: Option<String>,
     sheets: Vec<String>,
+    cells: Option<Vec<excel::CellRef>>,
 ) -> Result<Option<excel::PageSetupResult>, String> {
     let path = match path.filter(|p| !p.trim().is_empty()) {
         Some(path) => std::path::PathBuf::from(path),
@@ -188,7 +189,7 @@ fn read_page_setup(
         },
     };
     let _operation = operation(&state)?;
-    excel::read_page_setup(&path, &sheets).map(Some)
+    excel::read_page_setup(&path, &sheets, &cells.unwrap_or_default()).map(Some)
 }
 
 #[tauri::command(async)]
@@ -221,7 +222,7 @@ fn preview_plan_run(
     let _operation = operation(&state)?;
     invalidate(&state)?;
     let saved = storage::load(&database(&app)?)?;
-    let (versions, _) = storage::load_versions(&database(&app)?)?;
+    let (versions, _) = storage::load_versions(&database(&app)?, VersionKind::Sku)?;
     let plan = jobs::prepare_today(&saved.settings, saved.revision, &batches, &versions)?;
     let result = excel::execute(&plan, &target, excel::Mode::Validate)?;
     if !result.ok {
@@ -332,9 +333,9 @@ fn vars(pairs: &[(&str, &str)]) -> Vars {
 }
 
 /// Các lượt chạy của script kiểm tra theo kiểu lặp.
-fn check_rounds(settings: &dhr_auto_print::config::Settings) -> Vec<Vars> {
+fn check_rounds(script: &Script, settings: &dhr_auto_print::config::Settings) -> Vec<Vars> {
     let today = today_text();
-    match settings.automation.check.repeat.as_str() {
+    match script.repeat.as_str() {
         "sku" => settings
             .skus
             .iter()
@@ -391,6 +392,7 @@ fn parse_exports(
 
 #[derive(Serialize)]
 struct UpdateResult {
+    kind: VersionKind,
     status: storage::VersionStatus,
     /// File export đã tải (giữ lại trong thư mục lưu).
     files: Vec<String>,
@@ -485,7 +487,7 @@ fn automation_test_run(
         runner::DownloadTarget::folder(dir.path()),
         &state.automation,
     )?;
-    let rows = if kind == "check" {
+    let rows = if kind.ends_with("_check") {
         parse_exports(&files, &columns)?.len()
     } else {
         0
@@ -507,29 +509,32 @@ fn automation_test_run(
 fn update_versions_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    kind: VersionKind,
 ) -> Result<UpdateResult, String> {
     let _operation = operation(&state)?;
     let settings = storage::load(&database(&app)?)?.settings;
-    let script = &settings.automation.check;
+    let script = settings.automation.check_script(kind);
     if !script.is_configured() {
         return Err(tr!(
-            "Chưa cấu hình script kiểm tra phiên bản (Quản trị → Windchill)",
-            "The version check script is not configured (Settings → Windchill)"
+            "Chưa cấu hình script kiểm tra {} (Quản trị → Windchill)",
+            "The {} check script is not configured (Settings → Windchill)",
+            kind.label()
         ));
     }
-    let _run = state.automation.start("check");
+    let _run = state.automation.start(&format!("check_{}", kind.as_str()));
     let folder = export_folder(&app, &settings)?;
     let files = runner::run(
         &app,
         script,
-        &check_rounds(&settings),
+        &check_rounds(script, &settings),
         runner::DownloadTarget::folder(&folder),
         &state.automation,
     )?;
-    let rows = parse_exports(&files, &settings.automation.columns)?;
-    storage::save_versions(&mut database(&app)?, &rows, &now_text(), "auto")?;
+    let rows = parse_exports(&files, &script.export_columns())?;
+    storage::save_versions(&mut database(&app)?, kind, &rows, &now_text(), "auto")?;
     Ok(UpdateResult {
-        status: storage::load_versions(&database(&app)?)?.1,
+        kind,
+        status: storage::load_versions(&database(&app)?, kind)?.1,
         files: files
             .iter()
             .map(|f| f.to_string_lossy().into_owned())
@@ -540,22 +545,51 @@ fn update_versions_run(
 
 fn import_versions_file_run(
     app: tauri::AppHandle,
+    kind: VersionKind,
 ) -> Result<Option<storage::VersionStatus>, String> {
     let Some(path) = rfd::FileDialog::new()
+        .set_title(tr!(
+            "Chọn file export {}",
+            "Choose the {} export file",
+            kind.label()
+        ))
         .add_filter("Excel / CSV", &["xlsx", "xls", "xlsm", "csv", "txt"])
         .pick_file()
     else {
         return Ok(None);
     };
     let settings = storage::load(&database(&app)?)?.settings;
-    let rows = parse_exports(&[path], &settings.automation.columns)?;
-    storage::save_versions(&mut database(&app)?, &rows, &now_text(), "file")?;
-    Ok(Some(storage::load_versions(&database(&app)?)?.1))
+    let columns = settings.automation.check_script(kind).export_columns();
+    let rows = parse_exports(&[path], &columns)?;
+    storage::save_versions(&mut database(&app)?, kind, &rows, &now_text(), "file")?;
+    Ok(Some(storage::load_versions(&database(&app)?, kind)?.1))
+}
+
+#[derive(Serialize)]
+struct VersionStatuses {
+    sku: storage::VersionStatus,
+    document: storage::VersionStatus,
 }
 
 #[tauri::command(async)]
-fn version_status(app: tauri::AppHandle) -> Result<storage::VersionStatus, String> {
-    Ok(storage::load_versions(&database(&app)?)?.1)
+fn version_status(app: tauri::AppHandle) -> Result<VersionStatuses, String> {
+    let db = database(&app)?;
+    Ok(VersionStatuses {
+        sku: storage::load_versions(&db, VersionKind::Sku)?.1,
+        document: storage::load_versions(&db, VersionKind::Document)?.1,
+    })
+}
+
+/// Bảng phiên bản cho tab SKU Version / Document Version.
+#[tauri::command(async)]
+fn version_table(
+    app: tauri::AppHandle,
+    kind: VersionKind,
+) -> Result<Vec<versions::VersionRow>, String> {
+    let db = database(&app)?;
+    let settings = storage::load(&db)?.settings;
+    let (rows, _) = storage::load_versions(&db, kind)?;
+    Ok(versions::overview(&settings, kind, &rows))
 }
 
 #[tauri::command(async)]
@@ -565,7 +599,7 @@ fn check_versions(
 ) -> Result<versions::VersionCheck, String> {
     let db = database(&app)?;
     let settings = storage::load(&db)?.settings;
-    let (rows, status) = storage::load_versions(&db)?;
+    let (rows, status) = storage::load_versions(&db, VersionKind::Document)?;
     Ok(versions::check(
         &settings,
         &batches,
@@ -628,8 +662,9 @@ fn download_document_run(
                 "{document}: cannot determine the template folder of the active version"
             )
         })?;
-    let (rows, _) = storage::load_versions(&db)?;
-    let latest = versions::latest(&rows, &document, &settings.automation.columns.states)
+    let (rows, _) = storage::load_versions(&db, VersionKind::Document)?;
+    let states = settings.automation.doc_check.export_columns().states;
+    let latest = versions::latest(&rows, &document, &states)
         .cloned()
         .ok_or_else(|| {
             tr!(
@@ -699,13 +734,12 @@ fn download_document_run(
 
 // ---------------------------------------------------------------- Nhật ký hoạt động
 
-/// Người dùng Windows hiện tại (kèm tên máy) để ghi nhật ký.
+/// Người dùng Windows hiện tại để ghi nhật ký.
 fn current_user() -> String {
-    let user = std::env::var("USERNAME").unwrap_or_else(|_| "?".into());
-    match std::env::var("COMPUTERNAME") {
-        Ok(computer) if !computer.is_empty() => format!("{user}@{computer}"),
-        _ => user,
-    }
+    std::env::var("USERNAME")
+        .ok()
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "?".into())
 }
 
 /// Ghi một dòng nhật ký; lỗi ghi nhật ký không làm hỏng thao tác chính.
@@ -864,11 +898,14 @@ fn automation_test(
 fn update_versions(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
+    kind: VersionKind,
 ) -> Result<UpdateResult, String> {
-    let result = update_versions_run(app.clone(), state);
+    let result = update_versions_run(app.clone(), state, kind);
+    let result = result.map_err(|e| format!("{}: {e}", kind.as_str().to_uppercase()));
     log_result(&app, "update_versions", &result, |r| {
         Some(format!(
-            "{} rows · {} · {}",
+            "{} · {} rows · {} · {}",
+            r.kind.as_str().to_uppercase(),
             r.status.count,
             r.folder,
             r.files.join(", ")
@@ -878,10 +915,16 @@ fn update_versions(
 }
 
 #[tauri::command(async)]
-fn import_versions_file(app: tauri::AppHandle) -> Result<Option<storage::VersionStatus>, String> {
-    let result = import_versions_file_run(app.clone());
+fn import_versions_file(
+    app: tauri::AppHandle,
+    kind: VersionKind,
+) -> Result<Option<storage::VersionStatus>, String> {
+    let label = kind.as_str().to_uppercase();
+    let result = import_versions_file_run(app.clone(), kind).map_err(|e| format!("{label}: {e}"));
     log_result(&app, "import_versions", &result, |status| {
-        status.as_ref().map(|s| format!("{} rows", s.count))
+        status
+            .as_ref()
+            .map(|s| format!("{label} · {} rows", s.count))
     });
     result
 }
@@ -978,6 +1021,7 @@ fn main() {
             update_versions,
             import_versions_file,
             version_status,
+            version_table,
             check_versions,
             download_document,
             log_event,

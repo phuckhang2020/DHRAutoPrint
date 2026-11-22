@@ -28,6 +28,39 @@ function Set-CellValue($cell, $write) {
         default { throw (T "Loại dữ liệu không hợp lệ: $($write.kind)" "Invalid data type: $($write.kind)") }
     }
 }
+# Áp định dạng ô lưu trong cấu hình (chỉ các thuộc tính có giá trị) lên từng vùng gộp
+# của ô/vùng ánh xạ (áp lên vùng cắt ngang ô gộp làm Excel đặt font sai).
+function Set-CellStyle($range, $style, [string]$kind) {
+    if ($null -eq $style) { return }
+    $seen = @{}
+    foreach ($item in $range.Cells) {
+        $area = $item.MergeArea
+        $key = [string]$area.Address($false, $false)
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        Set-AreaStyle $area $style $kind
+    }
+}
+function Set-AreaStyle($range, $style, [string]$kind) {
+    $font = $range.Font
+    if (-not [string]::IsNullOrWhiteSpace([string]$style.font_name)) { $font.Name = [string]$style.font_name }
+    if ($null -ne $style.font_size) { $font.Size = [double]$style.font_size }
+    if ($null -ne $style.bold) { $font.Bold = [bool]$style.bold }
+    if ($null -ne $style.italic) { $font.Italic = [bool]$style.italic }
+    if ($null -ne $style.underline) { if ([bool]$style.underline) { $font.Underline = 2 } else { $font.Underline = -4142 } }
+    $color = [string]$style.color
+    if ($color -match '^#[0-9A-Fa-f]{6}$') {
+        $r = [Convert]::ToInt32($color.Substring(1, 2), 16)
+        $g = [Convert]::ToInt32($color.Substring(3, 2), 16)
+        $b = [Convert]::ToInt32($color.Substring(5, 2), 16)
+        $font.Color = [double]($r + $g * 256 + $b * 65536)
+    }
+    # Ô ngày giữ định dạng ngày theo Family.
+    if ($kind -ne 'date' -and -not [string]::IsNullOrWhiteSpace([string]$style.number_format)) { $range.NumberFormat = [string]$style.number_format }
+    switch ([string]$style.h_align) { 'left' { $range.HorizontalAlignment = -4131 } 'center' { $range.HorizontalAlignment = -4108 } 'right' { $range.HorizontalAlignment = -4152 } 'justify' { $range.HorizontalAlignment = -4130 } }
+    switch ([string]$style.v_align) { 'top' { $range.VerticalAlignment = -4160 } 'center' { $range.VerticalAlignment = -4108 } 'bottom' { $range.VerticalAlignment = -4107 } }
+    if ($null -ne $style.wrap) { $range.WrapText = [bool]$style.wrap }
+}
 # Áp thiết lập trang đã lưu trong cấu hình lên worksheet của bản sao.
 function Set-PageSetup($ws, $setup) {
     $papers = @{ a4 = 9; a3 = 8; a5 = 11; letter = 1; legal = 5 }
@@ -174,6 +207,10 @@ try {
                 }
                 Set-CellValue $cell $write
                 if ($write.kind -eq 'formula') { $r1c1 = [string]$cell.FormulaR1C1 }
+            }
+            if ($null -ne $write.style) {
+                $result.current = "$($job.batch) / $($job.document) / $($write.sheet)!$($write.cell) / " + (T 'định dạng ô' 'cell format')
+                Set-CellStyle $range $write.style ([string]$write.kind)
             }
         }
         foreach ($page in @($job.pages)) {

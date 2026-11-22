@@ -3,9 +3,42 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
-## [Unreleased]
+## [1.0.0] - 2026-11-23
+
+Phiên bản ổn định đầu tiên; gồm cả các thay đổi của 0.5.0.
+
+### Tính năng
+
+- Tách **hai script kiểm tra phiên bản**: SKU (nguồn SKU Revision) và tài liệu
+  (kiểm tra trước khi in, tải tài liệu mới); dữ liệu và tên cột file export
+  riêng cho từng loại. Cấu hình và dữ liệu cũ được chuyển thành loại SKU.
+- Nút **Xem các bước / Thu gọn** cho từng script Windchill.
+- Mục **Quản lý phiên bản** (ngay dưới Quản trị) với tab **SKU Version** và
+  **Document Version**: SKU/tài liệu đã cấu hình với Version, State mới nhất;
+  Document Version có cột Status (Available / Yêu cầu cập nhật / Không có dữ
+  liệu); tìm kiếm và lọc.
+- Chế độ **cập nhật dữ liệu phiên bản**: thủ công một nút, thủ công từng loại,
+  tự động khi mở app, tự động hẹn giờ mỗi ngày; nút Nạp file export luôn có.
+- Bước script Windchill mới **Đóng cửa sổ** (bước cuối): đóng cửa sổ Windchill
+  khi script chạy xong.
+- **Định dạng ô ánh xạ** (font, cỡ chữ, đậm/nghiêng/gạch chân, màu chữ, number
+  format, căn lề, xuống dòng): đọc từ template cùng thiết lập trang, sửa được
+  trong app và áp lên bản sao khi in.
+- Định dạng ngày **YYYY/MM/DD** thay cho YYYY-MM-DD (family cũ tự chuyển); định
+  dạng ngày ghi vào Excel không còn phụ thuộc dấu phân cách ngày của Windows.
+
+### Thay đổi
+
+- Nhật ký chỉ ghi/hiện tên người dùng, không kèm tên máy.
+- Danh sách in không còn thẻ dữ liệu phiên bản (kiểm tra vẫn chạy khi xem trước).
+
+### Sửa lỗi
+
+- Hộp thoại lựa chọn hiện thừa nút Hủy/Xác nhận mặc định.
 
 ## [0.5.0] - 2026-11-20
+
+Không phát hành riêng; các thay đổi được phát hành cùng 1.0.0.
 
 ### Tính năng
 
@@ -96,8 +129,8 @@ Phiên bản phát hành đầu tiên.
 ### Đã biết
 - Chưa kiểm chứng in trên máy in vật lý.
 
-[Unreleased]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.5.0...HEAD
-[0.5.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.4.0...v0.5.0
+[1.0.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.4.0...v1.0.0
+[0.5.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.4.0...v1.0.0
 [0.4.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.2.0...v0.4.0
 [0.3.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.2.0...v0.4.0
 [0.2.0]: https://github.com/phuckhang2020/DHRAutoPrint/compare/v0.1.0...v0.2.0

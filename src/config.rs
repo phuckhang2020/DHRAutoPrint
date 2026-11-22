@@ -23,14 +23,66 @@ pub struct Settings {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Automation {
-    /// Script kiểm tra phiên bản: phải tải về file export (Excel/CSV).
-    pub check: Script,
+    /// Script kiểm tra phiên bản SKU: tải về file export (Excel/CSV) danh sách SKU.
+    /// Cấu hình cũ chỉ có một script `check` (dùng cho SKU).
+    #[serde(alias = "check")]
+    pub sku_check: Script,
+    /// Script kiểm tra phiên bản tài liệu: tải về file export danh sách tài liệu.
+    pub doc_check: Script,
     /// Script tải tài liệu mới cho một mã tài liệu.
     pub download: Script,
-    /// Tên cột trong file export.
-    pub columns: ExportColumns,
+    /// Tên cột dùng chung của cấu hình cũ; chỉ đọc, `Settings::migrate` chép vào từng script.
+    #[serde(skip_serializing)]
+    pub columns: Option<ExportColumns>,
     /// Thư mục lưu file export tải về (rỗng = thư mục `exports` trong dữ liệu app).
     pub export_folder: String,
+    /// Cách cập nhật dữ liệu phiên bản.
+    pub update: UpdatePolicy,
+}
+
+/// Loại dữ liệu phiên bản.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VersionKind {
+    Sku,
+    Document,
+}
+
+impl VersionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sku => "sku",
+            Self::Document => "document",
+        }
+    }
+
+    pub fn label(self) -> String {
+        match self {
+            Self::Sku => tr!("phiên bản SKU", "SKU versions"),
+            Self::Document => tr!("phiên bản tài liệu", "document versions"),
+        }
+    }
+}
+
+pub const UPDATE_MODES: &[&str] = &["manual_all", "manual_each", "auto_startup", "auto_schedule"];
+
+/// Cách cập nhật dữ liệu phiên bản.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatePolicy {
+    /// manual_all | manual_each | auto_startup | auto_schedule
+    pub mode: String,
+    /// Giờ cập nhật mỗi ngày (`HH:MM`) cho `auto_schedule`.
+    pub times: Vec<String>,
+}
+
+impl Default for UpdatePolicy {
+    fn default() -> Self {
+        Self {
+            mode: "manual_all".into(),
+            times: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -41,6 +93,9 @@ pub struct Script {
     /// "once" | "sku" | "document" (chỉ dùng cho script kiểm tra).
     pub repeat: String,
     pub steps: Vec<Step>,
+    /// Tên cột trong file export (chỉ dùng cho script kiểm tra).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<ExportColumns>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -79,7 +134,7 @@ impl Default for ExportColumns {
 }
 
 pub const STEP_ACTIONS: &[&str] = &[
-    "open", "input", "click", "enter", "wait", "download", "delay",
+    "open", "input", "click", "enter", "wait", "download", "delay", "close",
 ];
 /// Biến dùng được trong giá trị của bước.
 pub const SCRIPT_VARIABLES: &[&str] = &["SKU", "Document Number", "Version", "Revision", "Today"];
@@ -96,6 +151,11 @@ impl Step {
 impl Script {
     pub fn is_configured(&self) -> bool {
         !self.steps.is_empty()
+    }
+
+    /// Tên cột của file export (mặc định nếu chưa cấu hình).
+    pub fn export_columns(&self) -> ExportColumns {
+        self.columns.clone().unwrap_or_default()
     }
 
     fn validate(&self, name: &str, check: bool) -> Result<(), String> {
@@ -129,6 +189,12 @@ impl Script {
                         "Script {name}, step {label}: {error}"
                     )
                 })?;
+            }
+            if step.action == "close" && index + 1 != self.steps.len() {
+                return Err(tr!(
+                    "Script {name}, bước {label}: Đóng cửa sổ phải là bước cuối cùng",
+                    "Script {name}, step {label}: Close window must be the last step"
+                ));
             }
             if step.action == "open" && step.value.trim().is_empty() {
                 return Err(tr!(
@@ -182,6 +248,13 @@ impl Script {
 }
 
 impl Automation {
+    pub fn check_script(&self, kind: VersionKind) -> &Script {
+        match kind {
+            VersionKind::Sku => &self.sku_check,
+            VersionKind::Document => &self.doc_check,
+        }
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let folder = self.export_folder.trim();
         if !folder.is_empty() && !std::path::Path::new(folder).is_absolute() {
@@ -190,19 +263,57 @@ impl Automation {
                 "The export folder must be a full path (e.g. D:\\Windchill\\Export)"
             ));
         }
-        self.check
-            .validate(&tr!("kiểm tra phiên bản", "version check"), true)?;
+        for kind in [VersionKind::Sku, VersionKind::Document] {
+            let script = self.check_script(kind);
+            let name = tr!("kiểm tra {}", "{} check", kind.label());
+            script.validate(&name, true)?;
+            let c = script.export_columns();
+            if script.is_configured()
+                && [&c.number, &c.version, &c.state]
+                    .iter()
+                    .any(|n| n.trim().is_empty())
+            {
+                return Err(tr!(
+                    "Script {name}: cần tên cột Number, Version và State của file export",
+                    "Script {name}: the Number, Version and State column names of the export file are required"
+                ));
+            }
+        }
         self.download
             .validate(&tr!("tải tài liệu", "document download"), false)?;
-        let c = &self.columns;
-        if self.check.is_configured()
-            && [&c.number, &c.version, &c.state]
-                .iter()
-                .any(|n| n.trim().is_empty())
-        {
+        self.update.validate()
+    }
+}
+
+/// Giờ `HH:MM` hợp lệ.
+pub fn valid_time(text: &str) -> bool {
+    let Some((h, m)) = text.trim().split_once(':') else {
+        return false;
+    };
+    h.len() == 2
+        && m.len() == 2
+        && h.parse::<u32>().is_ok_and(|h| h < 24)
+        && m.parse::<u32>().is_ok_and(|m| m < 60)
+}
+
+impl UpdatePolicy {
+    fn validate(&self) -> Result<(), String> {
+        if !UPDATE_MODES.contains(&self.mode.as_str()) {
             return Err(tr!(
-                "Cần tên cột Number, Version và State của file export",
-                "The Number, Version and State column names of the export file are required"
+                "Chế độ cập nhật dữ liệu phiên bản không hợp lệ",
+                "Invalid version data update mode"
+            ));
+        }
+        if let Some(bad) = self.times.iter().find(|t| !valid_time(t)) {
+            return Err(tr!(
+                "Giờ cập nhật «{bad}» không hợp lệ (định dạng HH:MM, vd 07:30)",
+                "Update time «{bad}» is invalid (format HH:MM, e.g. 07:30)"
+            ));
+        }
+        if self.mode == "auto_schedule" && self.times.is_empty() {
+            return Err(tr!(
+                "Chế độ hẹn giờ cần ít nhất một giờ cập nhật",
+                "Scheduled mode needs at least one update time"
             ));
         }
         Ok(())
@@ -356,6 +467,58 @@ pub struct Mapping {
     pub sublot_index: Option<usize>,
     #[serde(default)]
     pub default_value: String,
+    /// Định dạng áp lên ô khi in; `None` = giữ theo template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<CellFormat>,
+}
+
+/// Định dạng ô đọc từ template (trường rỗng/`None` = giữ theo template).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CellFormat {
+    pub font_name: String,
+    pub font_size: Option<f64>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+    pub underline: Option<bool>,
+    /// Màu chữ `#RRGGBB`.
+    pub color: String,
+    pub number_format: String,
+    /// "" | left | center | right | justify
+    pub h_align: String,
+    /// "" | top | center | bottom
+    pub v_align: String,
+    pub wrap: Option<bool>,
+}
+
+impl CellFormat {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.font_size.is_some_and(|s| !(1.0..=409.0).contains(&s)) {
+            return Err(tr!(
+                "cỡ chữ phải từ 1 đến 409",
+                "the font size must be 1 to 409"
+            ));
+        }
+        let color = self.color.trim();
+        if !color.is_empty()
+            && !(color.len() == 7
+                && color.starts_with('#')
+                && color[1..].chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(tr!(
+                "màu chữ «{color}» không hợp lệ (dạng #RRGGBB)",
+                "font colour «{color}» is invalid (format #RRGGBB)"
+            ));
+        }
+        if !matches!(
+            self.h_align.as_str(),
+            "" | "left" | "center" | "right" | "justify"
+        ) || !matches!(self.v_align.as_str(), "" | "top" | "center" | "bottom")
+        {
+            return Err(tr!("căn lề không hợp lệ", "invalid alignment"));
+        }
+        Ok(())
+    }
 }
 
 /// Nguồn dữ liệu cho một ô trong template.
@@ -557,6 +720,18 @@ impl Mapping {
 impl Settings {
     /// Chuyển cấu hình đã lưu theo danh sách nguồn cũ sang danh sách hiện tại.
     pub fn migrate(&mut self) {
+        for family in &mut self.families {
+            if family.date_format == "yyyy-mm-dd" {
+                family.date_format = "yyyy/mm/dd".into();
+            }
+        }
+        let automation = &mut self.automation;
+        let legacy = automation.columns.take();
+        for script in [&mut automation.sku_check, &mut automation.doc_check] {
+            if script.columns.is_none() {
+                script.columns = Some(legacy.clone().unwrap_or_default());
+            }
+        }
         for sku in &mut self.skus {
             for doc in &mut sku.documents {
                 for version in &mut doc.versions {
@@ -694,7 +869,7 @@ impl Settings {
             }
             if !matches!(
                 family.date_format.as_str(),
-                "dd/mm/yyyy" | "mm/dd/yyyy" | "yyyy-mm-dd"
+                "dd/mm/yyyy" | "mm/dd/yyyy" | "yyyy/mm/dd"
             ) {
                 return Err(tr!(
                     "Family {}: định dạng ngày không hợp lệ",
@@ -761,6 +936,14 @@ impl Settings {
                                 mapping.cell
                             ));
                         };
+                        if let Some(format) = &mapping.format {
+                            format.validate().map_err(|error| {
+                                format!(
+                                    "{}: {}!{}: {error}",
+                                    doc.number, mapping.sheet, mapping.cell
+                                )
+                            })?;
+                        }
                         if rect.cells() > MAX_RANGE_CELLS {
                             return Err(tr!(
                                 "{}: vùng {}!{} vượt quá {} ô",
@@ -878,6 +1061,7 @@ mod tests {
             argument: argument.into(),
             sublot_index: index,
             default_value: String::new(),
+            format: None,
         }
     }
 
@@ -927,10 +1111,11 @@ mod tests {
         };
         let with = |check: Vec<Step>, download: Vec<Step>| Settings {
             automation: Automation {
-                check: Script {
+                sku_check: Script {
                     url: "https://example.com/app".into(),
                     repeat: "sku".into(),
                     steps: check,
+                    ..Default::default()
                 },
                 download: Script {
                     url: "https://example.com/app".into(),
@@ -949,6 +1134,11 @@ mod tests {
             step("download", "//a[text()='Export']", ""),
         ];
         assert!(with(ok.clone(), vec![]).validate_draft().is_ok());
+        let mut closing = ok.clone();
+        closing.push(step("close", "", ""));
+        assert!(with(closing.clone(), vec![]).validate_draft().is_ok());
+        closing.swap(0, 4);
+        assert!(with(closing, vec![]).validate_draft().is_err());
         let fails = [
             vec![step("input", "<input>", "{SKU}"), step("download", "a", "")],
             vec![
@@ -970,6 +1160,88 @@ mod tests {
                 .validate_draft()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn migrates_single_check_script() {
+        let json = r#"{"automation":{"check":{"url":"https://example.com","repeat":"sku","steps":[]},"columns":{"number":"No","version":"Ver","state":"St","states":["Released"]}}}"#;
+        let mut settings: Settings = serde_json::from_str(json).unwrap();
+        settings.migrate();
+        let a = &settings.automation;
+        assert_eq!(a.sku_check.url, "https://example.com");
+        assert_eq!(a.sku_check.export_columns().number, "No");
+        assert_eq!(a.doc_check.export_columns().version, "Ver");
+        assert_eq!(a.update.mode, "manual_all");
+        let saved = serde_json::to_value(&settings).unwrap();
+        assert!(saved["automation"].get("check").is_none());
+        assert!(saved["automation"].get("columns").is_none());
+        assert_eq!(saved["automation"]["sku_check"]["columns"]["number"], "No");
+        let mut fresh = Settings::default();
+        fresh.migrate();
+        assert_eq!(fresh.automation.doc_check.export_columns().number, "Number");
+    }
+
+    #[test]
+    fn migrates_iso_date_format_and_validates_cell_format() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"families":[{"name":"F","months":null,"days":0,"excluded_dates":[],"date_format":"yyyy-mm-dd"}]}"#)
+                .unwrap();
+        settings.migrate();
+        assert_eq!(settings.families[0].date_format, "yyyy/mm/dd");
+        let ok = CellFormat {
+            font_name: "Arial".into(),
+            font_size: Some(10.5),
+            color: "#1F4E79".into(),
+            h_align: "center".into(),
+            v_align: "bottom".into(),
+            ..Default::default()
+        };
+        assert!(ok.validate().is_ok());
+        assert!(CellFormat::default().validate().is_ok());
+        for bad in [
+            CellFormat {
+                font_size: Some(0.0),
+                ..ok.clone()
+            },
+            CellFormat {
+                color: "red".into(),
+                ..ok.clone()
+            },
+            CellFormat {
+                h_align: "middle".into(),
+                ..ok.clone()
+            },
+        ] {
+            assert!(bad.validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn validates_update_policy() {
+        let policy = |mode: &str, times: &[&str]| Settings {
+            automation: Automation {
+                update: UpdatePolicy {
+                    mode: mode.into(),
+                    times: times.iter().map(|t| t.to_string()).collect(),
+                },
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(policy("manual_each", &[]).validate_draft().is_ok());
+        assert!(
+            policy("auto_schedule", &["07:30", "23:59"])
+                .validate_draft()
+                .is_ok()
+        );
+        assert!(policy("auto_schedule", &[]).validate_draft().is_err());
+        assert!(policy("auto_schedule", &["7:30"]).validate_draft().is_err());
+        assert!(
+            policy("auto_schedule", &["24:00"])
+                .validate_draft()
+                .is_err()
+        );
+        assert!(policy("sometimes", &[]).validate_draft().is_err());
     }
 
     #[test]

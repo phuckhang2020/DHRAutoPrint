@@ -647,6 +647,8 @@ fn run_step(
             main.navigate(parse_url(&value)?).map_err(|_| closed())?;
             wait_ready(&main, control)?;
         }
+        // Đóng cửa sổ sau khi mọi lượt chạy xong (xem `run`).
+        "close" => {}
         "delay" => sleep(
             control,
             Duration::from_secs(value.trim().parse().unwrap_or(1)),
@@ -764,6 +766,11 @@ pub fn run(
                     step.label
                 )
             })?;
+        }
+    }
+    if script.steps.iter().any(|s| s.action == "close") {
+        for window in windows(app) {
+            let _ = window.close();
         }
     }
     Ok(files)

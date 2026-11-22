@@ -17,6 +17,15 @@ pub struct CellWrite {
     pub kind: String,
     pub value: String,
     pub format: String,
+    /// Định dạng ô lưu trong cấu hình (áp sau khi ghi giá trị).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<crate::config::CellFormat>,
+}
+
+/// Mã định dạng ngày cho Excel: `/` được escape để Excel không đổi theo dấu
+/// phân cách ngày của Windows.
+pub fn excel_date_format(format: &str) -> String {
+    format.replace('/', "\\/")
 }
 
 /// Thiết lập trang cần áp cho một worksheet được in.
@@ -126,7 +135,7 @@ fn date_value(row: &Row, family: &Family) -> Result<NaiveDate, String> {
     let format = match family.date_format.as_str() {
         "dd/mm/yyyy" => "%d/%m/%Y",
         "mm/dd/yyyy" => "%m/%d/%Y",
-        "yyyy-mm-dd" => "%Y-%m-%d",
+        "yyyy/mm/dd" => "%Y/%m/%d",
         _ => {
             return Err(tr!(
                 "Family {} có định dạng ngày không hợp lệ",
@@ -265,7 +274,7 @@ fn text_literal(value: Resolved, family: &Family) -> String {
             let format = match family.date_format.as_str() {
                 "dd/mm/yyyy" => "%d/%m/%Y",
                 "mm/dd/yyyy" => "%m/%d/%Y",
-                _ => "%Y-%m-%d",
+                _ => "%Y/%m/%d",
             };
             d.format(format).to_string()
         }
@@ -446,12 +455,12 @@ pub fn prepare(
     }
     let mut jobs = Vec::new();
     let mut warnings = BTreeSet::new();
+    let sku_states = settings.automation.sku_check.export_columns().states;
     for batch in &checked {
         let (sku, family) = active(settings, batch)?;
         // Revision có hiệu lực của SKU (danh sách SKU tải từ Windchill), dùng cho nguồn SKU Revision.
         let sku_revision =
-            crate::versions::latest(versions, &batch.sku, &settings.automation.columns.states)
-                .map(|v| v.revision.as_str());
+            crate::versions::latest(versions, &batch.sku, &sku_states).map(|v| v.revision.as_str());
         for doc in &sku.documents {
             let v = version(doc)?;
             let context =
@@ -679,7 +688,8 @@ pub fn prepare(
                     cell: m.cell.clone(),
                     kind: kind.into(),
                     value,
-                    format: family.date_format.clone(),
+                    format: excel_date_format(&family.date_format),
+                    style: m.format.clone(),
                 });
             }
             jobs.push(PrintJob {
@@ -769,7 +779,7 @@ mod tests {
         let config = Settings {
             families: vec![Family {
                 name: "F".into(),
-                date_format: "yyyy-mm-dd".into(),
+                date_format: "yyyy/mm/dd".into(),
                 ..Default::default()
             }],
             skus: vec![Sku {
@@ -879,12 +889,21 @@ mod tests {
                 .contains("không phải số")
         );
         let mappings = &mut config.skus[0].documents[0].versions[0].mappings;
-        mappings
-            .iter_mut()
-            .find(|m| m.cell == "A6")
-            .unwrap()
-            .argument = "12.5".into();
+        let a6 = mappings.iter_mut().find(|m| m.cell == "A6").unwrap();
+        a6.argument = "12.5".into();
+        a6.format = Some(crate::config::CellFormat {
+            font_size: Some(14.0),
+            h_align: "center".into(),
+            ..Default::default()
+        });
         let plan = prepare(&config, 1, &batches, today, &versions).unwrap();
+        let a6 = plan.jobs[0].writes.iter().find(|w| w.cell == "A6").unwrap();
+        assert_eq!(a6.style.as_ref().and_then(|s| s.font_size), Some(14.0));
+        let a4 = plan.jobs[0].writes.iter().find(|w| w.cell == "A4").unwrap();
+        assert_eq!(
+            (a4.format.as_str(), a4.style.is_none()),
+            ("yyyy\\/mm\\/dd", true)
+        );
         let value = |cell: &str| {
             let w = plan.jobs[0].writes.iter().find(|w| w.cell == cell).unwrap();
             (w.kind.clone(), w.value.clone())

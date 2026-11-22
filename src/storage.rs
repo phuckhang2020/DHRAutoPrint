@@ -2,7 +2,7 @@ use crate::tr;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Settings;
+use crate::config::{Settings, VersionKind};
 use crate::versions::DocVersion;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -32,12 +32,40 @@ pub fn open(path: &std::path::Path) -> Result<Connection, String> {
 }
 
 fn init(db: &Connection) -> Result<(), String> {
+    let error = |e: rusqlite::Error| {
+        tr!(
+            "Không khởi tạo được cơ sở dữ liệu: {e}",
+            "Could not initialise the database: {e}"
+        )
+    };
     db.execute_batch("CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY CHECK(id = 1), revision INTEGER NOT NULL, data TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS doc_versions (number TEXT NOT NULL, version TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL);
-        CREATE TABLE IF NOT EXISTS version_meta (id INTEGER PRIMARY KEY CHECK(id = 1), fetched_at TEXT NOT NULL, source TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS doc_versions (number TEXT NOT NULL, version TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'sku');
+        CREATE TABLE IF NOT EXISTS version_sources (kind TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, source TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS activity_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, ok INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS activity_log_at ON activity_log(at);")
-        .map_err(|e| tr!("Không khởi tạo được cơ sở dữ liệu: {e}", "Could not initialise the database: {e}"))
+        .map_err(error)?;
+    // Bản cũ chỉ có một loại dữ liệu phiên bản (dùng cho SKU): thêm cột `kind`
+    // (dòng cũ thành 'sku') và chuyển `version_meta` sang `version_sources`.
+    let has_kind = db
+        .prepare("SELECT 1 FROM pragma_table_info('doc_versions') WHERE name = 'kind'")
+        .and_then(|mut s| s.exists([]))
+        .map_err(error)?;
+    if !has_kind {
+        db.execute_batch("ALTER TABLE doc_versions ADD COLUMN kind TEXT NOT NULL DEFAULT 'sku'")
+            .map_err(error)?;
+    }
+    let legacy_meta = db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'version_meta'")
+        .and_then(|mut s| s.exists([]))
+        .map_err(error)?;
+    if legacy_meta {
+        db.execute_batch(
+            "INSERT OR IGNORE INTO version_sources (kind, fetched_at, source) SELECT 'sku', fetched_at, source FROM version_meta WHERE id = 1;
+             DROP TABLE version_meta;",
+        )
+        .map_err(error)?;
+    }
+    Ok(())
 }
 
 pub fn load(db: &Connection) -> Result<SavedSettings, String> {
@@ -127,9 +155,10 @@ pub struct VersionStatus {
     pub count: usize,
 }
 
-/// Thay toàn bộ dữ liệu phiên bản.
+/// Thay toàn bộ dữ liệu phiên bản của một loại.
 pub fn save_versions(
     db: &mut Connection,
+    kind: VersionKind,
     rows: &[DocVersion],
     fetched_at: &str,
     source: &str,
@@ -140,46 +169,58 @@ pub fn save_versions(
             "Could not save the version data: {e}"
         )
     };
+    let kind = kind.as_str();
     let tx = db.transaction().map_err(error)?;
-    tx.execute("DELETE FROM doc_versions", []).map_err(error)?;
+    tx.execute("DELETE FROM doc_versions WHERE kind = ?1", [kind])
+        .map_err(error)?;
     {
         let mut insert = tx
-            .prepare("INSERT INTO doc_versions (number, version, revision, state) VALUES (?1, ?2, ?3, ?4)")
+            .prepare("INSERT INTO doc_versions (number, version, revision, state, kind) VALUES (?1, ?2, ?3, ?4, ?5)")
             .map_err(error)?;
         for row in rows {
             insert
-                .execute(params![row.number, row.version, row.revision, row.state])
+                .execute(params![
+                    row.number,
+                    row.version,
+                    row.revision,
+                    row.state,
+                    kind
+                ])
                 .map_err(error)?;
         }
     }
     tx.execute(
-        "INSERT INTO version_meta (id, fetched_at, source) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET fetched_at=excluded.fetched_at, source=excluded.source",
-        params![fetched_at, source],
+        "INSERT INTO version_sources (kind, fetched_at, source) VALUES (?1, ?2, ?3) ON CONFLICT(kind) DO UPDATE SET fetched_at=excluded.fetched_at, source=excluded.source",
+        params![kind, fetched_at, source],
     )
     .map_err(error)?;
     tx.commit().map_err(error)
 }
 
-pub fn load_versions(db: &Connection) -> Result<(Vec<DocVersion>, VersionStatus), String> {
+pub fn load_versions(
+    db: &Connection,
+    kind: VersionKind,
+) -> Result<(Vec<DocVersion>, VersionStatus), String> {
     let error = |e: rusqlite::Error| {
         tr!(
             "Không đọc được dữ liệu phiên bản: {e}",
             "Could not read the version data: {e}"
         )
     };
+    let kind = kind.as_str();
     let meta: Option<(String, String)> = db
         .query_row(
-            "SELECT fetched_at, source FROM version_meta WHERE id=1",
-            [],
+            "SELECT fetched_at, source FROM version_sources WHERE kind = ?1",
+            [kind],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .optional()
         .map_err(error)?;
     let mut statement = db
-        .prepare("SELECT number, version, revision, state FROM doc_versions")
+        .prepare("SELECT number, version, revision, state FROM doc_versions WHERE kind = ?1")
         .map_err(error)?;
     let rows = statement
-        .query_map([], |row| {
+        .query_map([kind], |row| {
             Ok(DocVersion {
                 number: row.get(0)?,
                 version: row.get(1)?,
@@ -334,20 +375,60 @@ mod tests {
 
     #[test]
     fn replaces_version_data() {
+        use VersionKind::{Document, Sku};
         let mut db = Connection::open_in_memory().unwrap();
         init(&db).unwrap();
-        assert!(load_versions(&db).unwrap().1.fetched_at.is_none());
+        assert!(load_versions(&db, Sku).unwrap().1.fetched_at.is_none());
         let row = |n: &str| DocVersion {
             number: n.into(),
             version: "B.1".into(),
             revision: "B".into(),
             state: "Released".into(),
         };
-        save_versions(&mut db, &[row("D1"), row("D2")], "2026-11-20 08:00", "auto").unwrap();
-        save_versions(&mut db, &[row("D3")], "2026-11-20 09:00", "file").unwrap();
-        let (rows, status) = load_versions(&db).unwrap();
-        assert_eq!(rows, vec![row("D3")]);
+        save_versions(
+            &mut db,
+            Sku,
+            &[row("S1"), row("S2")],
+            "2026-11-20 08:00",
+            "auto",
+        )
+        .unwrap();
+        save_versions(&mut db, Document, &[row("D1")], "2026-11-20 08:30", "auto").unwrap();
+        save_versions(&mut db, Sku, &[row("S3")], "2026-11-20 09:00", "file").unwrap();
+        let (rows, status) = load_versions(&db, Sku).unwrap();
+        assert_eq!(rows, vec![row("S3")]);
         assert_eq!((status.count, status.source.as_str()), (1, "file"));
         assert_eq!(status.fetched_at.as_deref(), Some("2026-11-20 09:00"));
+        let (rows, status) = load_versions(&db, Document).unwrap();
+        assert_eq!(rows, vec![row("D1")]);
+        assert_eq!(status.fetched_at.as_deref(), Some("2026-11-20 08:30"));
+    }
+
+    #[test]
+    fn migrates_single_version_table() {
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE doc_versions (number TEXT NOT NULL, version TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL);
+             CREATE TABLE version_meta (id INTEGER PRIMARY KEY CHECK(id = 1), fetched_at TEXT NOT NULL, source TEXT NOT NULL);
+             INSERT INTO doc_versions VALUES ('S1', 'A.2', 'A', 'Released');
+             INSERT INTO version_meta VALUES (1, '2026-11-19 07:00', 'auto');",
+        )
+        .unwrap();
+        init(&db).unwrap();
+        init(&db).unwrap();
+        let (rows, status) = load_versions(&db, VersionKind::Sku).unwrap();
+        assert_eq!((rows.len(), rows[0].number.as_str()), (1, "S1"));
+        assert_eq!(status.fetched_at.as_deref(), Some("2026-11-19 07:00"));
+        let (rows, status) = load_versions(&db, VersionKind::Document).unwrap();
+        assert!(rows.is_empty() && status.fetched_at.is_none());
+        save_versions(
+            &mut db,
+            VersionKind::Document,
+            &[],
+            "2026-11-20 08:00",
+            "file",
+        )
+        .unwrap();
+        assert_eq!(load_versions(&db, VersionKind::Sku).unwrap().0.len(), 1);
     }
 }

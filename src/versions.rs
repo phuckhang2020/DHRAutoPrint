@@ -9,7 +9,7 @@ use std::path::Path;
 use calamine::{Reader, open_workbook_auto};
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ExportColumns, Settings};
+use crate::config::{ExportColumns, Settings, VersionKind};
 use crate::domain::Batch;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -218,7 +218,8 @@ pub fn check(
     fetched_at: Option<&str>,
     today: &str,
 ) -> VersionCheck {
-    let enabled = settings.automation.check.is_configured() || fetched_at.is_some();
+    let script = &settings.automation.doc_check;
+    let enabled = script.is_configured() || fetched_at.is_some();
     let mut result = VersionCheck {
         enabled,
         fetched_at: fetched_at.map(str::to_string),
@@ -228,7 +229,7 @@ pub fn check(
     if fetched_at.is_none() {
         return result;
     }
-    let states = &settings.automation.columns.states;
+    let states = &script.export_columns().states;
     let mut seen = BTreeSet::new();
     for batch in batches {
         let Some(sku) = settings.skus.iter().find(|s| s.code == batch.sku) else {
@@ -263,6 +264,84 @@ pub fn check(
         }
     }
     result
+}
+
+/// Một dòng của bảng xem dữ liệu phiên bản (tab SKU Version / Document Version).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionRow {
+    /// Mã SKU hoặc mã tài liệu.
+    pub number: String,
+    /// Tên tài liệu (rỗng với SKU).
+    pub name: String,
+    /// Các SKU dùng tài liệu này (rỗng với SKU).
+    pub skus: Vec<String>,
+    /// Version đang dùng trong app (rỗng với SKU).
+    pub configured: String,
+    /// Version có hiệu lực mới nhất trong dữ liệu Windchill (rỗng nếu không có).
+    pub version: String,
+    pub state: String,
+    /// `available` | `update` (có revision mới hơn bản đang dùng) | `missing` (không có trong dữ liệu).
+    pub status: String,
+}
+
+/// Bảng phiên bản của các SKU / tài liệu đã cấu hình trong app, mỗi mã một dòng
+/// với bản có hiệu lực mới nhất.
+pub fn overview(settings: &Settings, kind: VersionKind, data: &[DocVersion]) -> Vec<VersionRow> {
+    let states = &settings
+        .automation
+        .check_script(kind)
+        .export_columns()
+        .states;
+    let row = |number: &str, name: &str, skus: Vec<String>, configured: &str| {
+        let found = latest(data, number, states);
+        let status = match found {
+            None => "missing",
+            Some(found)
+                if kind == VersionKind::Document
+                    && compare_revisions(&found.revision, &revision(configured))
+                        == Ordering::Greater =>
+            {
+                "update"
+            }
+            Some(_) => "available",
+        };
+        VersionRow {
+            number: number.to_string(),
+            name: name.to_string(),
+            skus,
+            configured: configured.to_string(),
+            version: found.map(|f| f.version.clone()).unwrap_or_default(),
+            state: found.map(|f| f.state.clone()).unwrap_or_default(),
+            status: status.into(),
+        }
+    };
+    match kind {
+        VersionKind::Sku => settings
+            .skus
+            .iter()
+            .map(|sku| row(&sku.code, "", Vec::new(), ""))
+            .collect(),
+        VersionKind::Document => {
+            let mut rows: Vec<VersionRow> = Vec::new();
+            for sku in &settings.skus {
+                for doc in &sku.documents {
+                    if let Some(existing) = rows.iter_mut().find(|r| r.number == doc.number) {
+                        if !existing.skus.contains(&sku.code) {
+                            existing.skus.push(sku.code.clone());
+                        }
+                        continue;
+                    }
+                    rows.push(row(
+                        &doc.number,
+                        &doc.name,
+                        vec![sku.code.clone()],
+                        &doc.active_version,
+                    ));
+                }
+            }
+            rows
+        }
+    }
 }
 
 #[cfg(test)]
@@ -396,5 +475,22 @@ mod tests {
         assert!(stale.stale);
         let none = check(&settings, &[batch("B1")], &[], None, "2026-11-20");
         assert!(!none.enabled && none.newer.is_empty());
+
+        let docs = overview(&settings, VersionKind::Document, &data);
+        let status: Vec<(&str, &str, &str)> = docs
+            .iter()
+            .map(|r| (r.number.as_str(), r.version.as_str(), r.status.as_str()))
+            .collect();
+        assert_eq!(
+            status,
+            vec![
+                ("D1", "B.3", "update"),
+                ("D2", "A.1", "available"),
+                ("D3", "", "missing")
+            ]
+        );
+        assert_eq!(docs[0].skus, vec!["S".to_string()]);
+        let skus = overview(&settings, VersionKind::Sku, &data);
+        assert_eq!((skus.len(), skus[0].status.as_str()), (1, "missing"));
     }
 }

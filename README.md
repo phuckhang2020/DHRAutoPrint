@@ -38,7 +38,7 @@ mã nguồn cần đóng ứng dụng và build lại.
 ## Thiết lập (Quản trị)
 
 1. **Family & hạn dùng:** tạo family, nhập số tháng, số ngày cộng/trừ, định
-   dạng ngày và các ngày loại trừ. Hạn dùng = ngày sản xuất + số tháng, sau đó
+   dạng ngày (`DD/MM/YYYY`, `MM/DD/YYYY` hoặc `YYYY/MM/DD`) và các ngày loại trừ. Hạn dùng = ngày sản xuất + số tháng, sau đó
    cộng/trừ số ngày (bỏ qua ngày loại trừ). Nếu tháng đích không có cùng ngày,
    ứng dụng báo lỗi thay vì tự điều chỉnh.
 2. **SKU & tài liệu:** tạo SKU, chọn family, rồi thêm các tài liệu (document
@@ -62,12 +62,16 @@ mã nguồn cần đóng ứng dụng và build lại.
    trên mọi máy mà không phải sửa template. Nếu ngắt trang bị nhảy giữa các máy
    (template để tỉ lệ 100%), chọn **Fit theo số trang** với 1 trang ngang; có
    thể kèm ngắt dòng thủ công. **Đọc thiết lập trang từ file…** lấy thiết lập
-   từ template hoặc từ một bản đã chỉnh tay (không đọc khổ giấy).
+   từ template hoặc từ một bản đã chỉnh tay (không đọc khổ giấy); có thể đọc
+   luôn định dạng của các ô ánh xạ (font, cỡ chữ, đậm/nghiêng/gạch chân, màu
+   chữ, number format, căn lề, xuống dòng).
 6. **Ánh xạ:** mỗi dòng là một ô (`A1`) hoặc một vùng ô (`A1:D3`) cần điền,
    gồm worksheet, ô/vùng, nguồn dữ liệu và giá trị (nếu có). Mọi ô trong vùng
    nhận cùng giá trị; công thức được điền như kéo fill trong Excel (tham chiếu
    tương đối tự dịch, tham chiếu có `$` giữ nguyên). Mỗi vùng tối đa 5.000 ô và
-   các vùng không được chồng lấn.
+   các vùng không được chồng lấn. Cột **Định dạng** (mặc định *Theo template*)
+   lưu định dạng ô trong cấu hình và áp lên bản sao sau khi ghi dữ liệu, nên
+   bản in giống nhau trên mọi máy; ô ngày luôn dùng định dạng ngày của Family.
 
    | Nguồn | Giá trị ghi vào ô |
    |---|---|
@@ -110,9 +114,14 @@ lấy dữ liệu phiên bản và tải tài liệu mới. Cấu hình ở **Qu
 
 1. **Mở Windchill để đăng nhập:** lần đầu tự đăng nhập SSO trong cửa sổ này;
    app nhớ phiên đăng nhập và **không lưu mật khẩu**.
-2. **Script kiểm tra phiên bản:** nhập trang bắt đầu, chọn chạy một lần / mỗi
+2. **Hai script kiểm tra phiên bản:** **SKU** (tải danh sách SKU, dùng cho
+   nguồn ánh xạ SKU Revision) và **tài liệu** (tải danh sách tài liệu, dùng kiểm
+   tra phiên bản khi in). Mỗi script: nhập trang bắt đầu, chọn chạy một lần / mỗi
    SKU / mỗi mã tài liệu, rồi thêm các bước dạng **Nhãn – Element – Loại – Giá
    trị** (vd `SKU – <input …> – Input – {SKU}`, `Search – <button …> – Click`).
+   Nút **Xem các bước / Thu gọn** mở hoặc ẩn bảng bước của từng script. Bước
+   cuối **Đóng cửa sổ** (tùy chọn) đóng cửa sổ Windchill khi script chạy xong
+   mọi lượt; lỗi giữa chừng thì cửa sổ được giữ để xem. Phiên đăng nhập vẫn được nhớ.
    Script phải có bước **Click tải file** để lấy file export (Excel/CSV). File
    được lưu thẳng vào **Thư mục lưu file export** (như Save As, không hỏi, không
    ghi đè) rồi app tự nạp. Nếu trang mở cửa sổ phụ để tải (vd popup tiến trình
@@ -124,15 +133,32 @@ lấy dữ liệu phiên bản và tải tài liệu mới. Cấu hình ở **Qu
    (bỏ qua id sinh tự động); **Tìm thử** viền đỏ phần tử trên trang đang mở. App
    thao tác theo phần tử nên không phụ thuộc kích thước cửa sổ/màn hình; khi giao
    diện Windchill đổi, chỉ cần dán lại element cho bước bị lỗi.
-4. **Cột trong file export:** tên cột mã tài liệu, phiên bản, trạng thái và các
-   trạng thái có hiệu lực (mặc định `Number`, `Version`, `State`, `Released`).
+4. **Cột trong file export** (riêng cho từng script kiểm tra): tên cột mã, phiên
+   bản, trạng thái và các trạng thái có hiệu lực (mặc định `Number`, `Version`,
+   `State`, `Released`).
 5. **Script tải tài liệu mới:** các bước tìm và tải file `.xlsx` của một mã tài
    liệu, dùng biến `{Document Number}`, `{Version}`, `{Revision}`. File được lưu
    thẳng vào thư mục template của tài liệu, tên bắt đầu bằng mã tài liệu (vd
    `<mã>_B.xlsx`), không ghi đè file có sẵn.
 
-Sử dụng: nhấn **Cập nhật dữ liệu phiên bản** (Tổng quan hoặc Danh sách in) mỗi
-khi mở app; có thể **Nạp file export…** bằng tay. Khi **Kiểm tra & xem trước**,
+**Cập nhật dữ liệu phiên bản** (Quản trị → Windchill) chọn cách thẻ dữ liệu
+phiên bản ở Tổng quan / Danh sách in hoạt động:
+
+- **Thủ công – một nút:** nút **Cập nhật tất cả** chạy script SKU rồi script tài liệu.
+- **Thủ công – từng loại:** hai nút cập nhật riêng cho SKU và tài liệu.
+- **Tự động khi mở app:** loại dữ liệu nào chưa cập nhật hôm nay được cập nhật
+  ngay khi mở app; không hiện nút cập nhật.
+- **Tự động hẹn giờ:** nhập một hoặc nhiều giờ `HH:MM` (vd `07:30, 13:00`); app
+  tự cập nhật đúng giờ khi đang mở, mở app muộn hơn giờ hẹn thì chạy bù ngay.
+
+Ở mọi chế độ vẫn có nút **Nạp file export…** cho từng loại (thẻ ở trang Tổng
+quan). Mục **Quản lý phiên bản** (ngay dưới Quản trị) có tab **SKU Version** và
+**Document Version** liệt kê mỗi SKU / tài liệu đã cấu hình kèm
+bản có hiệu lực mới nhất (Version, State), có ô tìm kiếm; tab Document Version
+có thêm cột **Status**: *Available*, *Yêu cầu cập nhật* (Windchill có revision
+mới hơn version đang dùng) hoặc *Không có dữ liệu*, và bộ lọc theo Status.
+
+Khi **Kiểm tra & xem trước**,
 nếu Windchill có revision mới hơn version đang cấu hình (vd cấu hình `A`,
 Windchill `B.3`), app hỏi *"Tài liệu này đã có phiên bản mới, bạn có muốn cập
 nhật?"*:
@@ -143,16 +169,15 @@ nhật?"*:
 - **Không:** app yêu cầu xác nhận *"Bạn chắc chắn muốn sử dụng phiên bản này,
   hãy đảm bảo phiên bản này sẽ không vi phạm quy trình hiện hành."* trước khi in.
 
-Script kiểm tra có thể gồm nhiều bước **Click tải file**, vd hai tìm kiếm đã
-lưu trên Windchill: danh sách SKU và danh sách tài liệu (cùng cột `Number`,
-`Version`, `State`). App gộp cả hai: dữ liệu tài liệu dùng kiểm tra phiên bản
-khi in, dữ liệu SKU dùng cho nguồn ánh xạ **SKU Revision**.
+Mỗi script kiểm tra có thể gồm nhiều bước **Click tải file**; app gộp các file
+export của script đó. Cấu hình cũ chỉ có một script kiểm tra được chuyển thành
+script **SKU** (cùng dữ liệu đã nạp); hãy cấu hình thêm script tài liệu.
 
 ## Nhật ký hoạt động
 
 **Quản trị → Nhật ký** liệt kê các hoạt động trên máy (mở app, lưu cấu hình,
 nhập dữ liệu, xem trước, in, xuất PDF, Windchill, quyết định khi có phiên bản
-mới) kèm thời gian, người dùng Windows và kết quả. Lọc nhanh 24 giờ / 7 ngày /
+mới) kèm thời gian, tên người dùng Windows và kết quả. Lọc nhanh 24 giờ / 7 ngày /
 30 ngày, hoặc theo một ngày / khoảng ngày, và theo người dùng.
 
 ## Nhập dữ liệu và in
