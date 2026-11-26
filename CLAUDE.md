@@ -22,7 +22,7 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 
 | File | Vai trò |
 |---|---|
-| `src/main.rs` | Tauri commands: import, settings, `pick_template`/`pick_template_folder`/`template_sheets`, `read_page_setup`, `list_printers`, `preview_plan(batches, target)`, `print_preview(pdf_folder)`, `set_language`. Cache bản xem trước một lần dùng. |
+| `src/main.rs` | Tauri commands: import, settings, `pick_template`/`pick_template_folder`/`template_sheets`, `read_page_setup`, `list_printers`, `preview_plan(batches, target)`, `print_preview(pdf_folder, jobs)` (chỉ số job được tick, lọc bằng `jobs::select_jobs`), `set_language`. Cache bản xem trước một lần dùng. |
 | `src/input.rs` | Đọc `.xlsx` (đúng 1 worksheet) / TSV → `Row`; `workbook_sheets()` liệt kê worksheet (bỏ chart sheet). |
 | `src/domain.rs` | Nhóm dòng theo batch (giữ thứ tự sub-batch), tính hạn dùng theo `Family`. |
 | `src/config.rs` | `Settings → Sku → Document → DocumentVersion { template, sheets, mappings, max_sublots, check_version… }`; `validate_draft`; `Mapping::migrate` chuyển cấu hình cũ khi load. |

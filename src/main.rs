@@ -268,6 +268,7 @@ fn print_preview_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     pdf_folder: Option<String>,
+    selected: &[usize],
 ) -> Result<excel::ExcelResult, String> {
     let _operation = operation(&state)?;
     let preview = state
@@ -313,7 +314,8 @@ fn print_preview_run(
             "The print date changed. Preview again."
         ));
     }
-    excel::execute(&preview.plan, &preview.target, mode)
+    let plan = jobs::select_jobs(&preview.plan, selected)?;
+    excel::execute(&plan, &preview.target, mode)
 }
 
 // ---------------------------------------------------------------- Windchill
@@ -861,6 +863,7 @@ fn print_preview(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     pdf_folder: Option<String>,
+    jobs: Vec<usize>,
 ) -> Result<excel::ExcelResult, String> {
     let action = if pdf_folder.is_some() {
         "export_pdf"
@@ -868,7 +871,7 @@ fn print_preview(
         "print"
     };
     let folder = pdf_folder.clone().unwrap_or_default();
-    let result = print_preview_run(app.clone(), state, pdf_folder);
+    let result = print_preview_run(app.clone(), state, pdf_folder, &jobs);
     match &result {
         Ok(r) => {
             let mut detail = if action == "print" {

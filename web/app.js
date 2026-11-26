@@ -765,6 +765,9 @@ function inputPage() {
     </div>`;
 }
 
+// Tài liệu được chọn in trong bản xem trước (mặc định chọn tất cả).
+function isJobSelected(index) { return state.printSelection?.[index] !== false; }
+function selectedJobs() { return (state.preview?.plan.jobs || []).map((_, i) => i).filter(isJobSelected); }
 function queuePage() {
   const jobs = state.preview?.plan.jobs || [];
   const pageCounts = state.preview?.pages || [];
@@ -775,7 +778,7 @@ function queuePage() {
     const total = counts.reduce((sum, n) => sum + n, 0);
     return `${e(job.sheets.map((sheet, i) => `${sheet} (${counts[i]})`).join(", "))}<small>${e(t("queue.totalPages", { count: total }))}</small>`;
   };
-  const jobRows = jobs.map((job) => `<tr><td><strong>${e(job.batch)}</strong><small>${e(job.sku)}</small></td><td><strong class="code">${e(job.document)}</strong><small>${e(job.name)}</small></td><td>${e(job.version)}</td><td>${sheetCell(job)}</td><td><span class="pill">${e(t("queue.checkedPill"))}</span></td></tr>`);
+  const jobRows = jobs.map((job, index) => `<tr><td><input type="checkbox" data-scope="selection" data-field="print-job" data-index="${index}" ${isJobSelected(index) ? "checked" : ""} aria-label="${e(t("queue.selectJob", { document: job.document }))}" ${state.working ? "disabled" : ""}></td><td><strong>${e(job.batch)}</strong><small>${e(job.sku)}</small></td><td><strong class="code">${e(job.document)}</strong><small>${e(job.name)}</small></td><td>${e(job.version)}</td><td>${sheetCell(job)}</td><td><span class="pill">${e(t("queue.checkedPill"))}</span></td></tr>`);
   const details = jobs.map((job) => `<details class="job-detail"><summary><strong>${e(job.document)}</strong><span>${e(job.batch)} · ${e(job.name)}</span><span class="detail-arrow">${e(t("queue.viewData"))}</span></summary>${(job.pages || []).map((p) => `<p class="help">${e(t("page.queueLine", { sheet: p.sheet, summary: pageSummary(p.setup) }))}</p>`).join("")}${table(["Worksheet", t("queue.cell"), t("queue.value"), t("queue.type")], (job.writes || []).map((w) => `<tr><td>${e(w.sheet)}</td><td class="code">${e(w.cell)}</td><td>${e(w.kind === "clear" ? t("queue.blank") : w.value)}</td><td>${e(w.kind)}</td></tr>`), t("queue.noCells"))}</details>`).join("");
   let result = "";
   if (state.printResult?.pdf) {
@@ -790,11 +793,12 @@ function queuePage() {
       <div class="banner info">${preview.target.kind === "pdf" ? t("queue.targetPdf") : t("queue.targetPrinter", { name: e(preview.printer) })}</div>
       ${preview.printer_warning ? `<div class="banner">${e(preview.printer_warning)}</div>` : ""}${[...(preview.plan.warnings || []), ...(preview.page_warnings || [])].map((warning) => `<div class="banner">${e(warning)}</div>`).join("")}
       <div class="section-title"><h3>${e(t("queue.checkedCount", { count: jobs.length }))}</h3><span class="pill">${e(t("queue.checkedByExcel"))}</span></div>
-      ${table(["Batch", t("queue.document"), "Version", "Worksheet", t("input.status")], jobRows, t("queue.noDocuments"))}
+      <div class="section-title"><p class="help">${e(t("queue.selectedCount", { selected: selectedJobs().length, total: jobs.length }))}</p><div class="actions">${button(t("queue.selectAll"), "select-all-jobs", "secondary small", state.working ? "disabled" : "")}${button(t("queue.selectNone"), "select-no-jobs", "secondary small", state.working ? "disabled" : "")}</div></div>
+      ${table(["✓", "Batch", t("queue.document"), "Version", "Worksheet", t("input.status")], jobRows, t("queue.noDocuments"))}
       <div class="section-title"><div><h3>${e(t("queue.detailTitle"))}</h3><p class="help">${e(t("queue.detailText"))}</p></div></div>${details}
       <div class="section-title">${preview.target.kind === "pdf"
-        ? `<p class="help">${e(t("queue.pdfHelp"))}</p>${button(t("queue.exportPdf"), "export-pdf", "primary", state.working ? "disabled" : "")}`
-        : `<p class="help">${e(t("queue.printHelp"))}</p>${button(t("queue.print"), "print", "primary", state.working || !preview.printer_supported ? "disabled" : "")}`}</div></div>`
+        ? `<p class="help">${e(t("queue.pdfHelp"))}</p>${button(t("queue.exportPdf"), "export-pdf", "primary", state.working || !selectedJobs().length ? "disabled" : "")}`
+        : `<p class="help">${e(t("queue.printHelp"))}</p>${button(t("queue.print"), "print", "primary", state.working || !preview.printer_supported || !selectedJobs().length ? "disabled" : "")}`}</div>${selectedJobs().length ? "" : `<div class="banner">${e(t("queue.noneSelected"))}</div>`}</div>`
     : empty(t("queue.noPreview"), t("queue.noPreviewText"), "◷");
   return `${heading(t("queue.kicker"), t("page.queue"), t("queue.description"))}
     <div class="stack">
@@ -813,7 +817,7 @@ function skuList() {
   return `<div class="card"><div class="card-heading"><div><h2>${e(t("sku.listTitle"))}</h2><p>${e(t("sku.count", { count: state.settings.skus.length }))}</p></div>${button("+", "add-sku", "secondary small")}</div><div class="item-list">${items || `<p class="help">${e(t("sku.none"))}</p>`}</div></div>`;
 }
 
-function mappingRow(m, index, sheets) {
+function mappingRow(m, index, sheets, count) {
   const placeholder = m.kind === "formula" ? "=…" : m.kind === "text" ? t("map.placeholderText") : m.kind === "number" ? t("map.placeholderNumber") : "—";
   const argAttrs = `data-scope="mapping" data-index="${index}" data-field="argument" aria-label="${e(t("map.value"))}"`;
   let argument;
@@ -831,7 +835,7 @@ function mappingRow(m, index, sheets) {
     <td>${argument}</td>
     <td><input class="short" type="number" min="1" data-scope="mapping" data-index="${index}" data-field="sublot_index" value="${m.sublot_index === null ? "" : m.sublot_index + 1}" placeholder="—" aria-label="${e(t("map.sublotOrder"))}" ${needsSublot(m) ? "" : "disabled"}></td>
     <td>${button(formatSummary(m.format), "edit-format", `${m.format ? "primary" : "secondary"} small`, `data-index="${index}" title="${e(t("fmt.edit"))}"`)}</td>
-    <td>${button(t("common.delete"), "remove-mapping", "danger small", `data-index="${index}"`)}</td></tr>`;
+    <td><div class="step-actions">${moveButtons("map-up", "map-down", index, count)}${button(t("common.delete"), "remove-mapping", "danger small", `data-index="${index}"`)}</div></td></tr>`;
 }
 // Tóm tắt định dạng ô ánh xạ (vd "Arial 10 · B · center").
 function formatSummary(format) {
@@ -881,12 +885,12 @@ function skuDetails() {
   const v = selectedVersion();
   const savedDocument = state.persistedSettings.skus.find((item) => item.code === sku.code)?.documents.find((item) => item.number === doc?.number);
   const versionLocked = Boolean(v?.version && savedDocument?.versions.some((item) => item.version === v.version));
-  const docRows = sku.documents.map((item, index) => `<tr><td><strong class="code">${e(item.number)}</strong><small>${e(item.name)}</small></td><td>${item.active_version ? `<span class="pill">${e(item.active_version)}</span>` : `<span class="pill warn">${e(t("sku.notChosen"))}</span>`}</td><td>${item.versions.length}</td><td>${button(index === state.doc ? t("sku.selected") : t("sku.configure"), "select-doc", "secondary small", `data-index="${index}"`)}</td></tr>`);
+  const docRows = sku.documents.map((item, index) => `<tr><td><strong class="code">${e(item.number)}</strong><small>${e(item.name)}</small></td><td>${item.active_version ? `<span class="pill">${e(item.active_version)}</span>` : `<span class="pill warn">${e(t("sku.notChosen"))}</span>`}</td><td>${item.versions.length}</td><td><div class="step-actions">${moveButtons("doc-up", "doc-down", index, sku.documents.length)}${button(index === state.doc ? t("sku.selected") : t("sku.configure"), "select-doc", "secondary small", `data-index="${index}"`)}</div></td></tr>`);
   const versionOptions = doc ? doc.versions.map((item, index) => [String(index), item.version || t("doc.noVersionName")]) : [];
   if (v?.template) loadTemplateSheets(v.template);
   const sheets = templateSheets(v);
   const sheetRows = v?.sheets.map((sheet, index) => `<tr><td>${sheetControl(sheets, `data-scope="sheet" data-index="${index}" data-field="name"`, sheet.name, t("sheets.name"))}</td><td><input class="short" type="number" min="1" data-scope="sheet" data-index="${index}" data-field="sublot_index" value="${sheet.sublot_index === null ? "" : sheet.sublot_index + 1}" placeholder="—" aria-label="${e(t("map.sublotOrder"))}"></td><td>${button(t("page.edit"), "page-setup", "secondary small", `data-index="${index}" ${sheet.name ? "" : "disabled"}`)}</td><td>${button(t("common.delete"), "remove-sheet", "danger small", `data-index="${index}"`)}</td></tr>`) || [];
-  const mapRows = v?.mappings.map((m, index) => mappingRow(m, index, sheets)) || [];
+  const mapRows = v?.mappings.map((m, index) => mappingRow(m, index, sheets, v.mappings.length)) || [];
   const canCopy = v && v.mappings.some((m) => m.sheet) && v.sheets.filter((s) => s.name).length >= 2;
   return `<div class="stack"><div class="card"><div class="card-heading"><div><h2>${e(sku.code)}</h2><p>${e(t("sku.detailText"))}</p></div><div class="actions">${button(t("sku.relink"), "relink-templates", "secondary small", sku.documents.some((d) => d.versions.some((v) => v.template)) ? "" : "disabled")}${button(t("sku.clone"), "clone-sku", "secondary small")}${button(t("sku.delete"), "delete-sku", "danger small")}</div></div>
     <div class="form-grid two">${field(t("sku.code"), "sku", "code", sku.code)}${field("Family", "sku", "family", sku.family, { options: state.settings.families.map((f) => [f.name, f.name]), placeholder: t("sku.chooseFamily") })}</div>
@@ -1001,6 +1005,17 @@ function render() {
 function resetQueue() { state.preview = null; state.printResult = null; }
 function resetDocSelection() { state.doc = 0; state.version = 0; }
 function indexOf(button) { return Number(button.dataset.index); }
+// Đổi chỗ hai phần tử của danh sách; trả false nếu chỉ số nằm ngoài danh sách.
+function swapItems(list, i, j) {
+  if (!(i >= 0 && j >= 0 && i < list.length && j < list.length) || i === j) return false;
+  [list[i], list[j]] = [list[j], list[i]];
+  return true;
+}
+// Nút ↑/↓ đổi thứ tự một dòng (khóa ở đầu/cuối danh sách).
+function moveButtons(up, down, index, count, extra = "") {
+  return button("↑", up, "secondary small", `data-index="${index}" ${extra} ${index ? "" : "disabled"} title="${e(t("common.moveUp"))}"`)
+    + button("↓", down, "secondary small", `data-index="${index}" ${extra} ${index < count - 1 ? "" : "disabled"} title="${e(t("common.moveDown"))}"`);
+}
 
 async function action(name, node) {
   switch (name) {
@@ -1040,9 +1055,22 @@ async function action(name, node) {
     }
     case "step-remove": automation()[node.dataset.script].steps.splice(indexOf(node), 1); markDirty(); break;
     case "step-up": case "step-down": {
-      const steps = automation()[node.dataset.script].steps;
-      const i = indexOf(node); const j = name === "step-up" ? i - 1 : i + 1;
-      if (j >= 0 && j < steps.length) { [steps[i], steps[j]] = [steps[j], steps[i]]; markDirty(); }
+      const i = indexOf(node);
+      if (swapItems(automation()[node.dataset.script].steps, i, name === "step-up" ? i - 1 : i + 1)) markDirty();
+      break;
+    }
+    case "doc-up": case "doc-down": {
+      const i = indexOf(node); const j = name === "doc-up" ? i - 1 : i + 1;
+      if (swapItems(selectedSku().documents, i, j)) {
+        // Tài liệu đang chọn vẫn được chọn sau khi đổi chỗ.
+        if (state.doc === i) state.doc = j; else if (state.doc === j) state.doc = i;
+        markDirty();
+      }
+      break;
+    }
+    case "map-up": case "map-down": {
+      const i = indexOf(node);
+      if (swapItems(selectedVersion().mappings, i, name === "map-up" ? i - 1 : i + 1)) markDirty();
       break;
     }
     case "step-find": {
@@ -1121,26 +1149,35 @@ async function action(name, node) {
       state.working = true; render();
       try {
         state.preview = await invoke("preview_plan", { batches: state.batches, target: targetValue() });
+        state.printSelection = state.preview.plan.jobs.map(() => true);
         state.printResult = null; toast(t("queue.checked"));
       } finally { state.working = false; }
       break;
-    case "print":
-      dialog(t("queue.confirmTitle"), t("queue.confirmText", { count: state.preview.plan.jobs.length, printer: state.preview.printer }), [], async () => {
+    case "select-all-jobs": case "select-no-jobs":
+      state.printSelection = (state.preview?.plan.jobs || []).map(() => name === "select-all-jobs");
+      break;
+    case "print": {
+      const jobs = selectedJobs();
+      if (!jobs.length) throw t("queue.noneSelected");
+      dialog(t("queue.confirmTitle"), t("queue.confirmText", { count: jobs.length, printer: state.preview.printer }), [], async () => {
         state.working = true; render();
         try {
-          state.printResult = await invoke("print_preview", { pdfFolder: null });
+          state.printResult = await invoke("print_preview", { pdfFolder: null, jobs });
           state.preview = null;
         } catch (error) {
           state.preview = null;
           throw `${error}\n${t("queue.printStarted")}`;
         } finally { state.working = false; }
       }); return;
+    }
     case "export-pdf": {
+      const jobs = selectedJobs();
+      if (!jobs.length) throw t("queue.noneSelected");
       const folder = await invoke("pick_pdf_folder");
       if (!folder) return;
       state.working = true; render();
       try {
-        const result = await invoke("print_preview", { pdfFolder: folder });
+        const result = await invoke("print_preview", { pdfFolder: folder, jobs });
         state.printResult = { ...result, pdf: true, folder };
         if (result.ok) toast(t("queue.pdfDone", { count: result.sent.length }));
       } finally { state.preview = null; state.working = false; }
@@ -1430,6 +1467,13 @@ document.addEventListener("input", (event) => {
 document.addEventListener("change", (event) => {
   const node = event.target;
   if (node.dataset.scope === "selection" && node.dataset.field === "version") { state.version = Number(node.value); render(); }
+  else if (node.dataset.scope === "selection" && node.dataset.field === "print-job") {
+    if (state.preview) {
+      state.printSelection = state.preview.plan.jobs.map((_, i) => isJobSelected(i));
+      state.printSelection[indexOf(node)] = node.checked;
+    }
+    render();
+  }
   else if (node.dataset.scope === "selection" && node.dataset.field === "skip-revision-history") {
     state.skipRevisionHistory = node.checked;
     try { localStorage.setItem("dhr-skip-revision-history", String(node.checked)); } catch (error) { console.error("Không lưu được tuỳ chọn Revision History:", error); }

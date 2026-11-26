@@ -44,6 +44,32 @@ pub struct SheetPages {
     pub count: i64,
 }
 
+/// Giữ lại các tài liệu người dùng chọn in (chỉ số trong `plan.jobs`), theo thứ tự gốc.
+pub fn select_jobs(plan: &Plan, selected: &[usize]) -> Result<Plan, String> {
+    if selected.is_empty() {
+        return Err(tr!(
+            "Chưa chọn tài liệu nào để in",
+            "No documents selected to print"
+        ));
+    }
+    if selected.iter().any(|&i| i >= plan.jobs.len()) {
+        return Err(tr!(
+            "Lựa chọn tài liệu không hợp lệ; hãy xem trước lại",
+            "Invalid document selection; preview again"
+        ));
+    }
+    let wanted: BTreeSet<_> = selected.iter().copied().collect();
+    let mut result = plan.clone();
+    result.jobs = plan
+        .jobs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| wanted.contains(i))
+        .map(|(_, job)| job.clone())
+        .collect();
+    Ok(result)
+}
+
 /// Cảnh báo khi các worksheet gán sub-batch của cùng một tài liệu có số trang khác nhau
 /// (thường do thiết lập trang hoặc định dạng ô không đồng nhất giữa các sheet).
 pub fn page_count_warnings(settings: &Settings, plan: &Plan, pages: &[SheetPages]) -> Vec<String> {
@@ -1067,5 +1093,24 @@ mod tests {
         assert!(warnings[0].contains("S2 = 5"));
         // Không đếm được (-1) thì bỏ qua.
         assert!(page_count_warnings(&settings, &plan, &pages([1, 4, -1])).is_empty());
+
+        let mut plan = plan;
+        for document in ["D2", "D3"] {
+            let mut job = plan.jobs[0].clone();
+            job.document = document.into();
+            plan.jobs.push(job);
+        }
+        let documents = |p: &Plan| {
+            p.jobs
+                .iter()
+                .map(|j| j.document.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            documents(&select_jobs(&plan, &[2, 0, 2]).unwrap()),
+            ["D1", "D3"]
+        );
+        assert!(select_jobs(&plan, &[]).is_err());
+        assert!(select_jobs(&plan, &[3]).is_err());
     }
 }
