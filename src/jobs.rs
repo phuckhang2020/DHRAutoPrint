@@ -35,6 +35,58 @@ pub struct SheetPage {
     pub setup: PageSetup,
 }
 
+/// Số trang Excel tính được cho một worksheet của bản sao (-1 = không đếm được).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SheetPages {
+    pub batch: String,
+    pub document: String,
+    pub sheet: String,
+    pub count: i64,
+}
+
+/// Cảnh báo khi các worksheet gán sub-batch của cùng một tài liệu có số trang khác nhau
+/// (thường do thiết lập trang hoặc định dạng ô không đồng nhất giữa các sheet).
+pub fn page_count_warnings(settings: &Settings, plan: &Plan, pages: &[SheetPages]) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for job in &plan.jobs {
+        let Some(version) = settings
+            .skus
+            .iter()
+            .filter(|sku| sku.code == job.sku)
+            .flat_map(|sku| &sku.documents)
+            .filter(|doc| doc.number == job.document)
+            .flat_map(|doc| &doc.versions)
+            .find(|v| v.version == job.version)
+        else {
+            continue;
+        };
+        let counts: Vec<_> = pages
+            .iter()
+            .filter(|p| p.batch == job.batch && p.document == job.document && p.count > 0)
+            .filter(|p| {
+                version
+                    .sheets
+                    .iter()
+                    .any(|s| s.name == p.sheet && s.sublot_index.is_some())
+            })
+            .collect();
+        if counts.iter().any(|p| p.count != counts[0].count) {
+            let detail = counts
+                .iter()
+                .map(|p| format!("{} = {}", p.sheet, p.count))
+                .collect::<Vec<_>>()
+                .join(", ");
+            warnings.push(tr!(
+                "{} / {}: các sheet sub-batch có số trang khác nhau ({detail}). Kiểm tra thiết lập trang và định dạng ô.",
+                "{} / {}: the sub-batch sheets have different page counts ({detail}). Check the page setup and cell formats.",
+                job.batch,
+                job.document
+            ));
+        }
+    }
+    warnings
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PrintJob {
     pub sku: String,
@@ -946,5 +998,74 @@ mod tests {
         assert_eq!(plan.jobs[0].pages.len(), 1);
         assert_eq!(plan.jobs[0].pages[0].sheet, "Sheet1");
         assert_eq!(plan.jobs[0].pages[0].setup.fit_wide, Some(1));
+    }
+
+    #[test]
+    fn warns_when_sub_batch_sheets_have_different_page_counts() {
+        use crate::config::{Document, DocumentVersion, PrintSheet, Sku};
+        let sheet = |name: &str, index: Option<usize>| PrintSheet {
+            name: name.into(),
+            sublot_index: index,
+            page: None,
+        };
+        let settings = Settings {
+            skus: vec![Sku {
+                code: "SKU".into(),
+                documents: vec![Document {
+                    number: "D1".into(),
+                    versions: vec![DocumentVersion {
+                        version: "A".into(),
+                        sheets: vec![
+                            sheet("Cover", None),
+                            sheet("S1", Some(0)),
+                            sheet("S2", Some(1)),
+                        ],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let plan = Plan {
+            revision: 1,
+            created_on: String::new(),
+            jobs: vec![PrintJob {
+                sku: "SKU".into(),
+                batch: "B1".into(),
+                document: "D1".into(),
+                name: String::new(),
+                version: "A".into(),
+                template: String::new(),
+                template_hash: String::new(),
+                check_version: false,
+                version_sheet: String::new(),
+                version_cell: String::new(),
+                sheets: vec!["Cover".into(), "S1".into(), "S2".into()],
+                pages: Vec::new(),
+                writes: Vec::new(),
+            }],
+            warnings: Vec::new(),
+        };
+        let pages = |counts: [i64; 3]| -> Vec<SheetPages> {
+            ["Cover", "S1", "S2"]
+                .iter()
+                .zip(counts)
+                .map(|(sheet, count)| SheetPages {
+                    batch: "B1".into(),
+                    document: "D1".into(),
+                    sheet: (*sheet).into(),
+                    count,
+                })
+                .collect()
+        };
+        // Sheet không gán sub-batch được phép khác số trang.
+        assert!(page_count_warnings(&settings, &plan, &pages([1, 4, 4])).is_empty());
+        let warnings = page_count_warnings(&settings, &plan, &pages([1, 4, 5]));
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("S2 = 5"));
+        // Không đếm được (-1) thì bỏ qua.
+        assert!(page_count_warnings(&settings, &plan, &pages([1, 4, -1])).is_empty());
     }
 }

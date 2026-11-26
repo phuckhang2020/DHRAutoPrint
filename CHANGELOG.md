@@ -3,6 +3,27 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [Chưa phát hành]
+
+### Sửa lỗi
+
+- In thật nay gửi **mọi worksheet của một tài liệu trong một lệnh in**, giống
+  Xuất PDF. Trước đây mỗi sheet là một lệnh riêng nên header `Page &P of &N`
+  ra `Page 1 of 1` trên mọi trang.
+- **Đánh số trang liên tục** cho cả tài liệu: bản sao được gán số trang bắt đầu
+  của từng sheet và tổng số trang cố định, nên số trang không bị đếm lại khi
+  Excel hoặc máy in tách các sheet (có thiết lập máy in khác nhau) thành nhiều
+  lệnh in.
+- Đếm trang đúng cả với sheet chưa được kích hoạt: khi Excel trả 0 trang (máy
+  in mạng chưa phân trang), app buộc Excel phân trang rồi đếm lại; nếu vẫn
+  không đếm được thì giữ số trang theo template thay vì ghi số sai.
+
+### Tính năng
+
+- Màn xem trước hiện **số trang của từng worksheet** và tổng số trang của tài
+  liệu; cảnh báo khi các sheet sub-batch của cùng tài liệu có số trang khác
+  nhau.
+
 ## [1.0.0] - 2026-11-23
 
 Phiên bản ổn định đầu tiên; gồm cả các thay đổi của 0.5.0.

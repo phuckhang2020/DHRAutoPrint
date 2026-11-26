@@ -211,6 +211,10 @@ struct Preview {
     printer: String,
     printer_supported: bool,
     printer_warning: String,
+    /// Số trang từng worksheet (Excel đếm với máy in của lần xem trước).
+    pages: Vec<jobs::SheetPages>,
+    /// Cảnh báo về số trang (không đếm được, sheet sub-batch lệch số trang).
+    page_warnings: Vec<String>,
 }
 
 fn preview_plan_run(
@@ -231,6 +235,13 @@ fn preview_plan_run(
     let printer = result.printer;
     let printer_supported = result.printer_supported;
     let printer_warning = result.printer_warning;
+    let mut page_warnings = result.warnings;
+    page_warnings.extend(jobs::page_count_warnings(
+        &saved.settings,
+        &plan,
+        &result.pages,
+    ));
+    let pages = result.pages;
     *state.preview.lock().map_err(|_| {
         tr!(
             "Không lưu được bản xem trước",
@@ -248,6 +259,8 @@ fn preview_plan_run(
         printer,
         printer_supported,
         printer_warning,
+        pages,
+        page_warnings,
     })
 }
 

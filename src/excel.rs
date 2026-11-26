@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use crate::jobs::{Plan, PrintJob, SheetPage, check_workbook, file_hash};
+use crate::jobs::{Plan, PrintJob, SheetPage, SheetPages, check_workbook, file_hash};
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ExcelResult {
@@ -16,6 +16,11 @@ pub struct ExcelResult {
     pub printer_supported: bool,
     pub printer_warning: String,
     pub sent: Vec<String>,
+    /// Số trang của từng worksheet được in (đếm sau khi ghi dữ liệu và thiết lập trang).
+    #[serde(default)]
+    pub pages: Vec<SheetPages>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub current: String,
     pub error: String,
 }

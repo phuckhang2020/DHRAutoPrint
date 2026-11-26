@@ -105,6 +105,7 @@ const strings = {
   "queue.checkedCount": ["{count} tài liệu đã kiểm tra", "{count} documents checked"],
   "queue.checkedByExcel": ["Đã kiểm tra bằng Excel", "Checked by Excel"],
   "queue.checkedPill": ["Đã kiểm tra", "Checked"],
+  "queue.totalPages": ["Tổng {count} trang, đánh số liên tục", "{count} pages in total, numbered continuously"],
   "queue.document": ["Tài liệu", "Document"],
   "queue.noDocuments": ["Chưa có tài liệu", "No documents"],
   "queue.detailTitle": ["Chi tiết dữ liệu", "Data details"],

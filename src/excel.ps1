@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$result = @{ ok = $false; phase = 'prepare'; printer = ''; printer_supported = $false; printer_warning = ''; sent = @(); current = ''; error = '' }
+$result = @{ ok = $false; phase = 'prepare'; printer = ''; printer_supported = $false; printer_warning = ''; sent = @(); pages = @(); warnings = @(); current = ''; error = '' }
 $excel = $null
 $book = $null
 $script:english = $false
@@ -95,6 +95,107 @@ function Set-PageSetup($ws, $setup) {
         $ws.ResetAllPageBreaks()
         foreach ($row in $rows) { [void]$ws.HPageBreaks.Add($ws.Range("A$([int]$row)")) }
         foreach ($column in $columns) { [void]$ws.VPageBreaks.Add($ws.Range("$(([string]$column).Trim())1")) }
+    }
+}
+# Thay mã &N (tổng số trang) trong header/footer bằng số cố định; giữ nguyên "&&" (ký tự & thật).
+function Set-TotalPages([string]$text, [int]$total) {
+    if ([string]::IsNullOrEmpty($text) -or -not $text.Contains('&')) { return $text }
+    $out = New-Object System.Text.StringBuilder
+    $i = 0
+    while ($i -lt $text.Length) {
+        $c = $text[$i]
+        if ($c -eq '&' -and $i + 1 -lt $text.Length) {
+            $next = $text[$i + 1]
+            if ($next -eq '&') { [void]$out.Append('&&'); $i += 2; continue }
+            if ($next -ceq 'N' -or $next -ceq 'n') {
+                # Số ngay sau mã cỡ chữ (&14) sẽ bị Excel hiểu thành cỡ chữ: chèn khoảng trắng.
+                if ($out.ToString() -match '&\d+$') { [void]$out.Append(' ') }
+                [void]$out.Append([string]$total)
+                $i += 2
+                continue
+            }
+        }
+        [void]$out.Append($c)
+        $i++
+    }
+    $out.ToString()
+}
+function Test-PageCodes([string]$text) { ($text -replace '&&', '') -match '&[PpNn]' }
+# Đánh số trang liên tục cho mọi sheet được in của một tài liệu: mỗi sheet bắt đầu từ trang
+# tiếp theo (FirstPageNumber) và &N thành tổng số trang. Không phụ thuộc việc Excel hay máy in
+# tách các sheet thành nhiều lệnh in (thiết lập máy in khác nhau giữa các sheet).
+# Đếm số trang in của một sheet. Excel phân trang "lười": sheet chưa từng được kích hoạt
+# (nhất là khi máy in mặc định là máy in mạng) có thể trả 0, nên khi đó kích hoạt sheet và
+# bật Page Break Preview để buộc phân trang rồi đếm lại. Trả -1 nếu vẫn không đếm được.
+function Get-PageCount($ws) {
+    $count = 0
+    try { $count = [int]$ws.PageSetup.Pages.Count } catch { $count = 0 }
+    if ($count -gt 0) { return $count }
+    $window = $null
+    try {
+        [void]$ws.Activate()
+        $window = $excel.ActiveWindow
+        $window.View = 2
+        try { $count = [int]$ws.PageSetup.Pages.Count } catch { $count = 0 }
+        if ($count -le 0) {
+            $count = ([int]$ws.HPageBreaks.Count + 1) * ([int]$ws.VPageBreaks.Count + 1)
+        }
+    } catch {
+        $count = 0
+    } finally {
+        if ($null -ne $window) { try { $window.View = 1 } catch { } }
+    }
+    if ($count -gt 0) { $count } else { -1 }
+}
+function Set-PageNumbers($book, $job) {
+    $counts = @()
+    $active = $book.ActiveSheet
+    foreach ($sheet in $job.sheets) {
+        $count = Get-PageCount $book.Worksheets.Item([string]$sheet)
+        $counts += $count
+        $result.pages += [pscustomobject]@{ batch = [string]$job.batch; document = [string]$job.document; sheet = [string]$sheet; count = $count }
+    }
+    # Trả lại sheet đang chọn ban đầu (Get-PageCount có thể đã kích hoạt sheet khác).
+    if ($null -ne $active) { try { [void]$active.Activate() } catch { } }
+    if (@($counts | Where-Object { $_ -le 0 }).Count) {
+        $result.warnings += (T "Không đếm được số trang của $($job.document); số trang in theo template." "Could not count the pages of $($job.document); page numbers follow the template.")
+        return
+    }
+    $total = ($counts | Measure-Object -Sum).Sum
+    $names = 'LeftHeader', 'CenterHeader', 'RightHeader', 'LeftFooter', 'CenterFooter', 'RightFooter'
+    $communication = $true
+    try { $excel.PrintCommunication = $false } catch { $communication = $false }
+    try {
+        $offset = 0
+        for ($i = 0; $i -lt $counts.Count; $i++) {
+            $ps = $book.Worksheets.Item([string]$job.sheets[$i]).PageSetup
+            $ps.FirstPageNumber = $offset + 1
+            foreach ($name in $names) {
+                $text = [string]$ps.$name
+                if (Test-PageCodes $text) { $ps.$name = Set-TotalPages $text $total }
+            }
+            $extra = @()
+            if ($ps.OddAndEvenPagesHeaderFooter) { $extra += $ps.EvenPage }
+            if ($ps.DifferentFirstPageHeaderFooter) { $extra += $ps.FirstPage }
+            foreach ($page in $extra) {
+                foreach ($name in $names) {
+                    $part = $page.$name
+                    $text = [string]$part.Text
+                    if (Test-PageCodes $text) { $part.Text = Set-TotalPages $text $total }
+                }
+            }
+            $offset += $counts[$i]
+        }
+    } finally {
+        if ($communication) { $excel.PrintCommunication = $true }
+    }
+}
+# Chọn nhóm các sheet được in của tài liệu để in/xuất PDF một lần.
+function Select-JobSheets($book, $job) {
+    $first = $true
+    foreach ($sheet in $job.sheets) {
+        $ws = $book.Worksheets.Item([string]$sheet)
+        if ($first) { [void]$ws.Select(); $first = $false } else { [void]$ws.Select($false) }
     }
 }
 try {
@@ -218,6 +319,8 @@ try {
             $result.current = "$($job.batch) / $($job.document) / $($page.sheet) / " + (T 'thiết lập trang' 'page setup')
             Set-PageSetup $book.Worksheets.Item([string]$page.sheet) $page.setup
         }
+        $result.current = "$($job.batch) / $($job.document) / " + (T 'đánh số trang' 'page numbers')
+        Set-PageNumbers $book $job
         [void]$book.Save()
         [void]$book.Close($false)
         $book = $null
@@ -227,11 +330,11 @@ try {
         foreach ($job in $request.jobs) {
             $result.current = "$($job.batch) / $($job.document) / " + (T 'mở bản sao' 'opening copy')
             $book = $excel.Workbooks.Open([string]$job.copy, 0, $true)
-            foreach ($sheet in $job.sheets) {
-                $result.current = "$($job.batch) / $($job.document) / $sheet"
-                [void]$book.Worksheets.Item([string]$sheet).PrintOut()
-                $result.sent += $result.current
-            }
+            # In mọi sheet của tài liệu trong một lệnh in, giống Xuất PDF.
+            $result.current = "$($job.batch) / $($job.document)"
+            Select-JobSheets $book $job
+            [void]$excel.ActiveWindow.SelectedSheets.PrintOut()
+            $result.sent += "$($job.batch) / $($job.document) (" + ($job.sheets -join ', ') + ')'
             [void]$book.Close($false)
             $book = $null
         }
@@ -241,11 +344,7 @@ try {
         foreach ($job in $request.jobs) {
             $result.current = "$($job.batch) / $($job.document) / " + (T 'xuất PDF' 'exporting PDF')
             $book = $excel.Workbooks.Open([string]$job.copy, 0, $true)
-            $first = $true
-            foreach ($sheet in $job.sheets) {
-                $ws = $book.Worksheets.Item([string]$sheet)
-                if ($first) { [void]$ws.Select(); $first = $false } else { [void]$ws.Select($false) }
-            }
+            Select-JobSheets $book $job
             $file = [string]$pdfFiles[$job.copy]
             [void]$excel.ActiveSheet.ExportAsFixedFormat(0, $file)
             $result.sent += $file

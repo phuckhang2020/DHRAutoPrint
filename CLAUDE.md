@@ -53,6 +53,13 @@ ngược lại là text ghép. Custom dùng sub-batch cần `sublot_index`
 Thiết lập trang: `PrintSheet.page: Option<PageSetup>` (`config.rs`, `serde(default)`)
 → `PrintJob.pages` → `Set-PageSetup` trong `excel.ps1` áp lên bản sao sau khi
 ghi ô (Fit 1 trang ngang + ngắt dòng thủ công đã kiểm chứng Excel giữ ngắt).
+Sau đó `Set-PageNumbers` đếm trang từng sheet bằng `Get-PageCount`
+(`Pages.Count`; nếu ≤ 0 — sheet chưa kích hoạt, máy in mạng — thì Activate +
+Page Break Preview rồi đếm lại; vẫn ≤ 0 → không đổi header), gán `FirstPageNumber` cộng dồn và thay `&N` bằng tổng số trang
+(chỉ trên bản sao) → số trang liên tục cả tài liệu dù Excel/máy in tách lệnh;
+kết quả `pages` → `Preview.pages` + `page_warnings` (`jobs::page_count_warnings`:
+sheet sub-batch lệch số trang). In và PDF đều chọn nhóm sheet (`Select-JobSheets`)
+rồi in/xuất một lần cho mỗi tài liệu.
 `page_setup.ps1` chỉ lấy ngắt thủ công (`xlPageBreakManual`) và không đọc khổ
 giấy (Excel trả khổ mặc định của máy in). JS: `parsePageSetup`/`pageSummary`.
 Định dạng ô: `Mapping.format: Option<CellFormat>` → `CellWrite.style` →

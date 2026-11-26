@@ -767,7 +767,15 @@ function inputPage() {
 
 function queuePage() {
   const jobs = state.preview?.plan.jobs || [];
-  const jobRows = jobs.map((job) => `<tr><td><strong>${e(job.batch)}</strong><small>${e(job.sku)}</small></td><td><strong class="code">${e(job.document)}</strong><small>${e(job.name)}</small></td><td>${e(job.version)}</td><td>${e(job.sheets.join(", "))}</td><td><span class="pill">${e(t("queue.checkedPill"))}</span></td></tr>`);
+  const pageCounts = state.preview?.pages || [];
+  const sheetPages = (job, sheet) => pageCounts.find((p) => p.batch === job.batch && p.document === job.document && p.sheet === sheet)?.count;
+  const sheetCell = (job) => {
+    const counts = job.sheets.map((sheet) => sheetPages(job, sheet));
+    if (counts.some((n) => !(n > 0))) return e(job.sheets.join(", "));
+    const total = counts.reduce((sum, n) => sum + n, 0);
+    return `${e(job.sheets.map((sheet, i) => `${sheet} (${counts[i]})`).join(", "))}<small>${e(t("queue.totalPages", { count: total }))}</small>`;
+  };
+  const jobRows = jobs.map((job) => `<tr><td><strong>${e(job.batch)}</strong><small>${e(job.sku)}</small></td><td><strong class="code">${e(job.document)}</strong><small>${e(job.name)}</small></td><td>${e(job.version)}</td><td>${sheetCell(job)}</td><td><span class="pill">${e(t("queue.checkedPill"))}</span></td></tr>`);
   const details = jobs.map((job) => `<details class="job-detail"><summary><strong>${e(job.document)}</strong><span>${e(job.batch)} · ${e(job.name)}</span><span class="detail-arrow">${e(t("queue.viewData"))}</span></summary>${(job.pages || []).map((p) => `<p class="help">${e(t("page.queueLine", { sheet: p.sheet, summary: pageSummary(p.setup) }))}</p>`).join("")}${table(["Worksheet", t("queue.cell"), t("queue.value"), t("queue.type")], (job.writes || []).map((w) => `<tr><td>${e(w.sheet)}</td><td class="code">${e(w.cell)}</td><td>${e(w.kind === "clear" ? t("queue.blank") : w.value)}</td><td>${e(w.kind)}</td></tr>`), t("queue.noCells"))}</details>`).join("");
   let result = "";
   if (state.printResult?.pdf) {
@@ -780,7 +788,7 @@ function queuePage() {
   const preview = state.preview;
   const previewBody = preview ? `<div id="preview-result">
       <div class="banner info">${preview.target.kind === "pdf" ? t("queue.targetPdf") : t("queue.targetPrinter", { name: e(preview.printer) })}</div>
-      ${preview.printer_warning ? `<div class="banner">${e(preview.printer_warning)}</div>` : ""}${(preview.plan.warnings || []).map((warning) => `<div class="banner">${e(warning)}</div>`).join("")}
+      ${preview.printer_warning ? `<div class="banner">${e(preview.printer_warning)}</div>` : ""}${[...(preview.plan.warnings || []), ...(preview.page_warnings || [])].map((warning) => `<div class="banner">${e(warning)}</div>`).join("")}
       <div class="section-title"><h3>${e(t("queue.checkedCount", { count: jobs.length }))}</h3><span class="pill">${e(t("queue.checkedByExcel"))}</span></div>
       ${table(["Batch", t("queue.document"), "Version", "Worksheet", t("input.status")], jobRows, t("queue.noDocuments"))}
       <div class="section-title"><div><h3>${e(t("queue.detailTitle"))}</h3><p class="help">${e(t("queue.detailText"))}</p></div></div>${details}
