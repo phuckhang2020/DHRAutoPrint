@@ -87,6 +87,8 @@ mã nguồn cần đóng ứng dụng và build lại.
    | Formulas | Công thức Excel, bắt đầu bằng `=` |
    | Custom | Giá trị tùy chỉnh (xem bên dưới) |
    | SKU Revision | Revision có hiệu lực của SKU trong dữ liệu Windchill (vd `C.33 (Design)` → `C`); thiếu thì không cho in |
+   | Line | Chuyền lấy từ số lot (xem *Dung dịch & lượng nước*) |
+   | Solution Quantity / Water Quantity | Lượng dung dịch / lượng nước của dung dịch được chọn ở cột giá trị |
 
    Các nguồn Sub-Batch (và Custom dùng sub-batch) cần thứ tự sub-batch. Với các worksheet cùng format
    (vd mỗi sheet là một sub-batch), cấu hình ánh xạ cho một sheet rồi dùng
@@ -105,7 +107,38 @@ mã nguồn cần đóng ứng dụng và build lại.
    - Bắt đầu bằng `=` là công thức Excel; giá trị được thay vào rồi Excel tự
      tính, vd `={Batch Quantity}*5%` hoặc `=IF($C$1="A","Y","N")`.
    - Không có `=` là text ghép chuỗi, vd `{Batch}-{Mixing Batch}`.
+
+   Lượng dung dịch / lượng nước dùng token `{Solution <dung dịch>}`,
+   `{Water <dung dịch>}`; chuyền dùng `{Line}`.
 9. Nhấn **Lưu cấu hình**.
+
+## Dung dịch & lượng nước
+
+Tab **Quản trị → Dung dịch** chứa dữ liệu để tính lượng dung dịch và lượng nước
+cho từng lot, dùng qua nguồn ánh xạ **Solution Quantity**, **Water Quantity** và
+**Line**.
+
+- **Chuyền** lấy từ một ký tự của số lot: mặc định ký tự thứ 7, `A` → `BB1`,
+  `B` → `BB2`, `C` → `BB3` (vd `261125B151` → `BB2`); vị trí và bảng mã sửa được.
+- **Family** = ký tự 2–6 của mã SKU, **cỡ túi** = ký tự 5–7.
+- **Lượng thô** = `Batch quantity` × định mức S/Kits (theo dung dịch + cỡ túi) ×
+  (1 + hao hụt, mặc định 3%) + Buffer (theo dung dịch).
+- **Làm tròn** theo phần lẻ của 100: từ 55 trở lên làm tròn lên trăm kế tiếp; từ
+  5 đến dưới 55 thành …50; dưới 5 làm tròn xuống trăm.
+- **Lượng dung dịch** = số đã làm tròn − Lượng giảm (theo chuyền + family +
+  dung dịch).
+- **Lượng nước** = cột lượng nước ở dòng cùng chuyền, dung dịch và lượng dung
+  dịch.
+
+Thiếu dữ liệu (không có dòng Lượng giảm, định mức, Buffer, hoặc lượng nước để
+trống) thì không cho in, thông báo nêu rõ dòng còn thiếu. Danh sách dung dịch
+chọn khi ánh xạ là các dung dịch trong bảng Buffer.
+
+**Nhập từ file Excel…** đọc mọi worksheet của file `.xlsx`/`.xlsm`, tìm bảng
+theo tên cột (`Reduction amount`, `S/Kits`, `Buffer`, `Water`; chỉ xét dòng đầu
+của tiêu đề nhiều dòng) và thay toàn bộ các bảng tìm thấy. Có thể thêm, sửa, xóa
+từng dòng. Ô **Tính thử** nhập mã SKU, số lot và Batch quantity để xem từng bước
+tính của mọi dung dịch với dữ liệu đang sửa. Thay đổi có hiệu lực sau khi lưu.
 
 ## Windchill: kiểm tra phiên bản tài liệu
 

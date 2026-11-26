@@ -15,6 +15,7 @@ const state = {
   versionStatus: null, automationRunning: false, progress: null, compiled: {}, collapsed: {},
   versionTables: { sku: null, document: null }, vfilter: { sku: { text: "" }, document: { text: "", status: "" } }, autoMark: "", autoUpdating: false, versionTab: "sku",
   log: { preset: "24h", from: "", to: "", user: "", page: null, loading: false, error: "" },
+  solFilter: {}, trial: { sku: "", lot: "", quantity: "", results: null },
 };
 try { state.target = localStorage.getItem("dhr-target") || "printer:"; } catch (error) { console.error("Không đọc được đích in:", error); }
 try { state.skipRevisionHistory = localStorage.getItem("dhr-skip-revision-history") !== "false"; } catch (error) { console.error("Không đọc được tuỳ chọn Revision History:", error); }
@@ -24,23 +25,44 @@ const sourceKinds = [
   ["text", "Text"], ["number", "Number"], ["batch", "Batch"], ["sub_batch", "Sub-Batch"], ["sub_batch_text", "Sub-Batch (text)"],
   ["mixing_batch", "Mixing Batch"], ["batch_quantity", "Batch Quantity"], ["sub_batch_quantity", "Sub-Batch Quantity"],
   ["issue_date", "Issue Date"], ["manufacturing_date", "Manufacturing Date"], ["expiry_date", "Expiry Date"], ["formula", "Formulas"],
-  ["custom", "Custom"], ["sku_revision", "SKU Revision"],
+  ["custom", "Custom"], ["sku_revision", "SKU Revision"], ["line", "Line"],
+  ["solution_quantity", "Solution Quantity"], ["water_quantity", "Water Quantity"],
 ];
+const isSolutionKind = (kind) => kind === "solution_quantity" || kind === "water_quantity";
 // Nguồn mặc định dùng được làm token {Tên} trong giá trị tùy chỉnh (giống TOKEN_SOURCES trong config.rs).
-const tokenSources = sourceKinds.filter(([kind]) => !["text", "number", "formula", "custom"].includes(kind));
+const tokenSources = sourceKinds.filter(([kind]) => !["text", "number", "formula", "custom"].includes(kind) && !isSolutionKind(kind));
+// Token dung dịch {Solution X} / {Water X} (giống SOLUTION_TOKENS trong config.rs).
+const solutionTokens = [["Solution", "solution_quantity"], ["Water", "water_quantity"]];
 const isSublotKind = (kind) => ["sub_batch", "sub_batch_text", "sub_batch_quantity"].includes(kind);
-const hasValue = (kind) => kind === "text" || kind === "number" || kind === "formula" || kind === "custom";
+const hasValue = (kind) => kind === "text" || kind === "number" || kind === "formula" || kind === "custom" || isSolutionKind(kind);
+// Loại tham số của nguồn; đổi nguồn sang loại khác thì xóa giá trị cũ.
+const argumentType = (kind) => kind === "custom" ? "custom" : isSolutionKind(kind) ? "solution" : hasValue(kind) ? "value" : "none";
 const sameName = (a, b) => String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
 const tokensOf = (expression) => [...String(expression ?? "").matchAll(/\{([^{}]+)\}/g)].map((match) => match[1].trim()).filter(Boolean);
 const tokenKind = (name) => tokenSources.find(([, label]) => sameName(label, name))?.[0] ?? null;
 function customValue(name) { return state.settings.custom_values.find((c) => sameName(c.name, name)); }
+function solutionNames() { return (state.settings.solutions?.buffers || []).map((b) => b.solution).filter((name) => String(name ?? "").trim()); }
+const hasSolution = (name) => solutionNames().some((n) => sameName(n, name));
+// Nguồn ứng với token (giống token_source trong config.rs): [kind, tham số] hoặc null.
+function tokenSource(name) {
+  const kind = tokenKind(name);
+  if (kind) return [kind, ""];
+  const text = String(name ?? "").trim();
+  for (const [prefix, solutionKind] of solutionTokens) {
+    const rest = text.slice(prefix.length);
+    if (text.slice(0, prefix.length).toLowerCase() === prefix.toLowerCase() && /^\s/.test(rest) && rest.trim()) return [solutionKind, rest.trim()];
+  }
+  return null;
+}
+// Token hợp lệ: nguồn mặc định, hoặc token dung dịch với dung dịch đã khai báo.
+const knownToken = (name) => { const source = tokenSource(name); return Boolean(source) && (!isSolutionKind(source[0]) || hasSolution(source[1])); };
 // Giá trị tùy chỉnh có dùng (trực tiếp hoặc lồng) nguồn sub-batch không.
 function customNeedsSublot(name, stack = []) {
   const custom = customValue(name);
   if (!custom || stack.some((n) => sameName(n, custom.name))) return false;
   return tokensOf(custom.expression).some((token) => {
-    const kind = tokenKind(token);
-    return kind ? isSublotKind(kind) : customNeedsSublot(token, [...stack, custom.name]);
+    const source = tokenSource(token);
+    return source ? isSublotKind(source[0]) : customNeedsSublot(token, [...stack, custom.name]);
   });
 }
 const needsSublot = (m) => isSublotKind(m.kind) || (m.kind === "custom" && customNeedsSublot(m.argument));
@@ -825,6 +847,10 @@ function mappingRow(m, index, sheets, count) {
     const names = state.settings.custom_values.map((c) => c.name);
     const missing = m.argument && !customValue(m.argument);
     argument = `<select ${argAttrs} class="${missing ? "invalid" : ""}"><option value="">${e(names.length ? t("map.chooseCustom") : t("map.noCustom"))}</option>${missing ? `<option value="${e(m.argument)}" selected>${e(t("sheet.missing", { name: m.argument }))}</option>` : ""}${names.map((name) => `<option value="${e(name)}" ${sameName(name, m.argument) ? "selected" : ""}>${e(name)}</option>`).join("")}</select>`;
+  } else if (isSolutionKind(m.kind)) {
+    const names = solutionNames();
+    const missing = m.argument && !hasSolution(m.argument);
+    argument = `<select ${argAttrs} class="${missing || !m.argument ? "invalid" : ""}"><option value="">${e(names.length ? t("map.chooseSolution") : t("map.noSolution"))}</option>${missing ? `<option value="${e(m.argument)}" selected>${e(t("sheet.missing", { name: m.argument }))}</option>` : ""}${names.map((name) => `<option value="${e(name)}" ${sameName(name, m.argument) ? "selected" : ""}>${e(name)}</option>`).join("")}</select>`;
   } else {
     argument = `<input ${argAttrs} value="${e(m.argument)}" placeholder="${e(placeholder)}" ${hasValue(m.kind) ? "" : "disabled"}>`;
   }
@@ -947,9 +973,10 @@ function customPage() {
   let detail = `<div class="card">${empty(t("custom.noneSelected"), t("custom.noneSelectedText"), "ƒ")}</div>`;
   if (custom) {
     const usage = customUsage(custom.name);
-    const tokens = [...tokenSources.map(([, label]) => [`{${label}}`, label]), ...list.filter((c) => c !== custom && c.name).map((c) => [`{${c.name}}`, `${c.name} (Custom)`])];
+    const solutionTokenList = solutionNames().flatMap((name) => solutionTokens.map(([prefix]) => [`{${prefix} ${name}}`, `${prefix} ${name}`]));
+    const tokens = [...tokenSources.map(([, label]) => [`{${label}}`, label]), ...solutionTokenList, ...list.filter((c) => c !== custom && c.name).map((c) => [`{${c.name}}`, `${c.name} (Custom)`])];
     const formula = custom.expression.trim().startsWith("=");
-    const unknown = tokensOf(custom.expression).filter((token) => !tokenKind(token) && !customValue(token));
+    const unknown = tokensOf(custom.expression).filter((token) => !knownToken(token) && !customValue(token));
     detail = `<div class="card"><div class="card-heading"><div><h2>${e(custom.name || "—")}</h2><p>${e(t("custom.usage", { mappings: usage.mappings, values: usage.values.length ? usage.values.join(", ") : "—" }))}</p></div>${button(t("custom.delete"), "delete-custom", "danger small")}</div>
       <div class="form-grid">
         <label class="field wide">${e(t("custom.name"))}<input data-scope="custom" data-field="name" data-original="${e(custom.name)}" value="${e(custom.name)}"></label>
@@ -962,10 +989,66 @@ function customPage() {
   return `<div class="admin-layout"><div class="card"><div class="card-heading"><div><h2>${e(t("custom.title"))}</h2><p>${e(t("custom.text"))}</p></div>${button("+", "add-custom", "secondary small")}</div><div class="item-list">${items || `<p class="help">${e(t("custom.none"))}</p>`}</div></div>${detail}</div>`;
 }
 
+// Các bảng dữ liệu dung dịch: [khoá trong settings.solutions, tiêu đề, mô tả, cột [trường, nhãn, kiểu]].
+const solTables = [
+  ["lines", "sol.lines", "sol.linesText", [["code", "sol.code", "text"], ["line", "sol.line", "text"]]],
+  ["buffers", "sol.buffers", "sol.buffersText", [["solution", "sol.solution", "text"], ["buffer", "sol.buffer", "number"]]],
+  ["kit_rates", "sol.kits", "sol.kitsText", [["solution", "sol.solution", "text"], ["bag_size", "sol.bagSize", "text"], ["per_kit", "sol.perKit", "number"]]],
+  ["reductions", "sol.reductions", "sol.reductionsText", [["line", "sol.line", "text"], ["family", "sol.family", "text"], ["solution", "sol.solution", "text"], ["amount", "sol.reduction", "number"]]],
+  ["waters", "sol.waters", "sol.watersText", [["line", "sol.line", "text"], ["solution", "sol.solution", "text"], ["size", "sol.size", "number"], ["water", "sol.water", "number"]]],
+];
+const solColumns = (name) => solTables.find(([key]) => key === name)[3];
+const numberText = (n) => n === null || n === undefined || Number.isNaN(n) ? "" : String(Math.round(n * 1000) / 1000);
+function solRows(name) {
+  const columns = solColumns(name);
+  const words = String(state.solFilter[name] || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const list = state.settings.solutions[name];
+  const rows = list.map((row, index) => [row, index]).filter(([row]) => {
+    const text = columns.map(([key]) => String(row[key] ?? "")).join(" ").toLowerCase();
+    return words.every((word) => text.includes(word));
+  });
+  const cell = (row, index, [key, label, type]) => `<td><input data-scope="sol" data-table="${name}" data-index="${index}" data-field="${key}" ${type === "number" ? 'type="number" step="any"' : ""} value="${e(row[key] ?? "")}" aria-label="${e(t(label))}"></td>`;
+  const body = table([...columns.map(([, label]) => t(label)), ""], rows.map(([row, index]) => `<tr>${columns.map((column) => cell(row, index, column)).join("")}<td>${button(t("common.delete"), "sol-remove", "danger small", `data-table="${name}" data-index="${index}"`)}</td></tr>`), t(words.length ? "sol.noMatch" : "sol.empty"));
+  return `${body}<p class="help">${e(t("vt.count", { shown: rows.length, total: list.length }))}</p>`;
+}
+function solTableCard([name, title, text]) {
+  const search = name === "lines" ? "" : `<input type="search" data-scope="solfilter" data-table="${name}" value="${e(state.solFilter[name] || "")}" placeholder="${e(t("sol.filter"))}" aria-label="${e(t("sol.filter"))}">`;
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t(title))}</h2><p>${e(t(text))}</p></div><div class="actions">${search}${button(t("sol.addRow"), "sol-add", "secondary small", `data-table="${name}"`)}</div></div><div id="sol-table-${name}">${solRows(name)}</div></div>`;
+}
+function trialCard() {
+  const trial = state.trial;
+  const input = (key, label, placeholder, type = "text") => `<label class="field">${e(t(label))}<input data-scope="trial" data-field="${key}" type="${type}" value="${e(trial[key])}" placeholder="${e(placeholder)}"></label>`;
+  let results = "";
+  if (trial.results) {
+    const headers = ["sol.solution", "sol.line", "sol.family", "sol.bagSize", "sol.reduction", "sol.perKit", "sol.buffer", "sol.raw", "sol.rounded", "sol.amount", "sol.water"].map((key) => t(key));
+    const rows = trial.results.map((r) => {
+      const c = r.calculation;
+      if (!c) return `<tr class="row-warn"><td class="code">${e(r.solution)}</td><td colspan="${headers.length - 1}">${e(r.error)}</td></tr>`;
+      const water = r.water === null ? `<span class="muted">${e(r.error)}</span>` : `<strong>${e(numberText(r.water))}</strong>`;
+      return `<tr><td class="code">${e(r.solution)}</td><td>${e(c.line)}</td><td class="code">${e(c.family)}</td><td class="code">${e(c.bag_size)}</td>${[c.reduction, c.per_kit, c.buffer, c.raw, c.rounded].map((n) => `<td>${e(numberText(n))}</td>`).join("")}<td><strong>${e(numberText(c.amount))}</strong></td><td>${water}</td></tr>`;
+    });
+    results = table(headers, rows, t("sol.noSolutions"));
+  }
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t("sol.trial"))}</h2><p>${e(t("sol.trialText"))}</p></div>${button(t("sol.trialRun"), "sol-trial", "primary small")}</div>
+    <div class="form-grid">${input("sku", "sol.trialSku", "51XY456E01")}${input("lot", "sol.trialLot", "261125B151")}${input("quantity", "sol.trialQuantity", "10500", "number")}</div>${results}</div>`;
+}
+function solutionPage() {
+  const data = state.settings.solutions;
+  if (!data) return "";
+  return `<div class="stack">
+    <div class="card"><div class="card-heading"><div><h2>${e(t("sol.title"))}</h2><p>${e(t("sol.text"))}</p></div>${button(t("sol.import"), "sol-import", "secondary small")}</div>
+      <div class="form-grid two">${field(t("sol.position"), "solset", "lot_line_position", data.lot_line_position, { type: "number", min: 1 })}${field(t("sol.loss"), "solset", "loss_percent", numberText(data.loss_percent), { type: "number", min: 0 })}</div>
+      <ol class="guide"><li>${e(t("sol.formula1"))}</li><li>${e(t("sol.formula2"))}</li><li>${e(t("sol.formula3"))}</li><li>${e(t("sol.formula4"))}</li></ol>
+      <p class="help">${e(t("sol.help"))}</p></div>
+    ${trialCard()}
+    ${solTables.map(solTableCard).join("")}
+  </div>`;
+}
+
 function adminPage() {
   return `${heading(t("admin.kicker"), t("page.admin"), t("admin.description"), `<span id="dirty-badge" class="pill ${state.dirty ? "warn" : "muted"}">${e(state.dirty ? t("admin.unsaved") : t("admin.saved"))}</span>${button(t("admin.save"), "save", "primary", state.working ? "disabled" : "")}`)}
-    <div class="tabs"><button class="${state.tab === "sku" ? "active" : ""}" data-action="tab-sku">${e(t("admin.tabSku"))}</button><button class="${state.tab === "family" ? "active" : ""}" data-action="tab-family">${e(t("admin.tabFamily"))}</button><button class="${state.tab === "custom" ? "active" : ""}" data-action="tab-custom">${e(t("admin.tabCustom"))}</button><button class="${state.tab === "windchill" ? "active" : ""}" data-action="tab-windchill">Windchill</button><button class="${state.tab === "log" ? "active" : ""}" data-action="tab-log">${e(t("admin.tabLog"))}</button></div>
-    ${state.tab === "sku" ? `<div class="admin-layout">${skuList()}${skuDetails()}</div>` : state.tab === "custom" ? customPage() : state.tab === "windchill" ? windchillPage() : state.tab === "log" ? logPage() : familyPage()}`;
+    <div class="tabs"><button class="${state.tab === "sku" ? "active" : ""}" data-action="tab-sku">${e(t("admin.tabSku"))}</button><button class="${state.tab === "family" ? "active" : ""}" data-action="tab-family">${e(t("admin.tabFamily"))}</button><button class="${state.tab === "custom" ? "active" : ""}" data-action="tab-custom">${e(t("admin.tabCustom"))}</button><button class="${state.tab === "solution" ? "active" : ""}" data-action="tab-solution">${e(t("admin.tabSolution"))}</button><button class="${state.tab === "windchill" ? "active" : ""}" data-action="tab-windchill">Windchill</button><button class="${state.tab === "log" ? "active" : ""}" data-action="tab-log">${e(t("admin.tabLog"))}</button></div>
+    ${state.tab === "sku" ? `<div class="admin-layout">${skuList()}${skuDetails()}</div>` : state.tab === "custom" ? customPage() : state.tab === "solution" ? solutionPage() : state.tab === "windchill" ? windchillPage() : state.tab === "log" ? logPage() : familyPage()}`;
 }
 
 // Cập nhật các chuỗi tĩnh trong index.html theo ngôn ngữ hiện tại.
@@ -1025,6 +1108,33 @@ async function action(name, node) {
     case "tab-sku": state.tab = "sku"; break;
     case "tab-family": state.tab = "family"; break;
     case "tab-custom": state.tab = "custom"; break;
+    case "tab-solution": state.tab = "solution"; break;
+    case "sol-add": {
+      const name = node.dataset.table;
+      state.settings.solutions[name].push(Object.fromEntries(solColumns(name).map(([key, , type]) => [key, type === "number" ? null : ""])));
+      state.solFilter[name] = "";
+      const index = state.settings.solutions[name].length - 1;
+      state.focusAfterRender = `[data-scope="sol"][data-table="${name}"][data-index="${index}"]`;
+      markDirty(); break;
+    }
+    case "sol-remove": state.settings.solutions[node.dataset.table].splice(indexOf(node), 1); markDirty(); break;
+    case "sol-import": {
+      const tables = await invoke("import_solution_tables");
+      if (!tables) return;
+      const found = solTables.filter(([key]) => tables[key]);
+      const summary = found.map(([key, title]) => `${t(title)}: ${tables[key].length}`).join(" · ");
+      if (await choice(t("sol.importTitle"), t("sol.importConfirm", { summary }), [["apply", t("sol.importApply")]]) !== "apply") return;
+      for (const [key] of found) state.settings.solutions[key] = tables[key];
+      state.solFilter = {};
+      markDirty(); toast(t("sol.imported", { summary })); break;
+    }
+    case "sol-trial": {
+      const trial = state.trial;
+      if (!trial.sku.trim() || !trial.lot.trim() || trial.quantity === "") throw t("sol.trialMissing");
+      trial.results = null;
+      trial.results = await invoke("solution_preview", { data: state.settings.solutions, sku: trial.sku.trim(), lot: trial.lot.trim(), quantity: Number(trial.quantity) });
+      break;
+    }
     case "tab-windchill": state.tab = "windchill"; break;
     case "vtab-sku": case "vtab-document": state.versionTab = name.slice(5); state.versionTables[state.versionTab] = null; break;
     case "version-table-refresh": state.versionTables[node.dataset.kind] = null; await refreshVersionStatus(); break;
@@ -1442,11 +1552,28 @@ document.addEventListener("input", (event) => {
     if (box) box.innerHTML = versionTableHtml(node.dataset.kind);
     return;
   }
+  if (scope === "solfilter") {
+    state.solFilter[node.dataset.table] = node.value;
+    const box = $(`#sol-table-${node.dataset.table}`);
+    if (box) box.innerHTML = solRows(node.dataset.table);
+    return;
+  }
+  if (scope === "trial") { state.trial[key] = node.value; return; }
+  if (scope === "sol" || scope === "solset") {
+    const data = state.settings.solutions;
+    const row = scope === "sol" ? data[node.dataset.table][Number(index)] : data;
+    if (!row) return;
+    // Ô số để trống gửi null; backend báo lỗi khi lưu (riêng lượng nước trống là hợp lệ).
+    const blank = key === "lot_line_position" ? 0 : null;
+    row[key] = node.type !== "number" ? node.value : node.value === "" ? blank : Number(node.value);
+    markDirty();
+    return;
+  }
   if (!scope || scope === "selection") return;
   const target = ({ sku: selectedSku(), doc: selectedDoc(), version: selectedVersion(), family: selectedFamily(), custom: state.settings.custom_values[state.custom], automation: state.settings.automation, step: state.settings.automation?.[node.dataset.script]?.steps[Number(index)], script: state.settings.automation?.[node.dataset.script], columns: ((script) => script && (script.columns ||= defaultColumns()))(state.settings.automation?.[node.dataset.script]), update: state.settings.automation && (state.settings.automation.update ||= { mode: "manual_all", times: [] }), sheet: selectedVersion()?.sheets[Number(index)], mapping: selectedVersion()?.mappings[Number(index)] })[scope];
   if (!target) return;
-  // Đổi sang/khỏi nguồn Custom: giá trị cũ không còn ý nghĩa.
-  if (scope === "mapping" && key === "kind" && (target.kind === "custom" || node.value === "custom")) target.argument = "";
+  // Đổi nguồn sang loại tham số khác (Custom, dung dịch, giá trị): giá trị cũ không còn ý nghĩa.
+  if (scope === "mapping" && key === "kind" && argumentType(target.kind) !== argumentType(node.value)) target.argument = "";
   let value = node.type === "checkbox" ? node.checked : node.value;
   if (scope === "custom" && key === "expression") state.customCaret = [node.selectionStart, node.selectionEnd];
   if (key === "excluded_dates") value = value.split(/\r?\n/).map((d) => d.trim()).filter(Boolean);

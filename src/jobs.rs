@@ -6,8 +6,9 @@ use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::{DocumentVersion, PageSetup, Part, Settings, parse_expression, token_kind};
+use crate::config::{DocumentVersion, PageSetup, Part, Settings, parse_expression, token_source};
 use crate::domain::{Batch, Family, Row, expiration_date, group_rows};
+use crate::solution::format_number;
 use crate::versions::DocVersion;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -264,17 +265,50 @@ enum Resolved {
     Missing,
 }
 
-fn source_value(
-    kind: &str,
-    batch: &Batch,
+/// Dữ liệu dùng để lấy giá trị nguồn cho một batch / sub-batch.
+struct SourceContext<'a> {
+    settings: &'a Settings,
+    batch: &'a Batch,
     index: usize,
-    family: &Family,
+    family: &'a Family,
     today: NaiveDate,
-    sku_revision: Option<&str>,
-) -> Result<Resolved, String> {
-    let first = &batch.rows[0];
-    Ok(match kind {
+    sku_revision: Option<&'a str>,
+}
+
+impl SourceContext<'_> {
+    /// Lượng dung dịch của batch (T = Batch quantity, chuyền lấy từ số lot).
+    fn solution_amount(&self, solution: &str) -> Result<(String, f64), String> {
+        let batch = self.batch;
+        let quantity: f64 = number(input_value(&batch.rows[0], "Batch quantity", true)?)?
+            .parse()
+            .map_err(|_| tr!("Batch quantity không hợp lệ", "Invalid Batch quantity"))?;
+        let c = self
+            .settings
+            .solutions
+            .calculate(&batch.sku, &batch.number, quantity, solution)?;
+        Ok((c.line, c.amount))
+    }
+
+    fn source_value(&self, kind: &str, argument: &str) -> Result<Resolved, String> {
+        let SourceContext {
+            batch,
+            index,
+            family,
+            today,
+            sku_revision,
+            ..
+        } = *self;
+        let first = &batch.rows[0];
+        Ok(match kind {
         "batch" => Resolved::Text(batch.number.clone()),
+        "line" => Resolved::Text(self.settings.solutions.line_of_lot(&batch.number)?),
+        "solution_quantity" => Resolved::Number(format_number(self.solution_amount(argument)?.1)),
+        "water_quantity" => {
+            let (line, amount) = self.solution_amount(argument)?;
+            Resolved::Number(format_number(
+                self.settings.solutions.water(&line, argument, amount)?,
+            ))
+        }
         "sku_revision" => Resolved::Text(
             sku_revision
                 .ok_or_else(|| {
@@ -327,6 +361,7 @@ fn source_value(
             ));
         }
     })
+    }
 }
 
 fn excel_string(text: &str) -> String {
@@ -360,16 +395,7 @@ fn text_literal(value: Resolved, family: &Family) -> String {
     }
 }
 
-struct CustomContext<'a> {
-    settings: &'a Settings,
-    batch: &'a Batch,
-    index: usize,
-    family: &'a Family,
-    today: NaiveDate,
-    sku_revision: Option<&'a str>,
-}
-
-impl CustomContext<'_> {
+impl SourceContext<'_> {
     /// Thay token `{Tên}` trong biểu thức (đã bỏ dấu `=` nếu là công thức).
     fn expand(&self, expression: &str, formula: bool, depth: usize) -> Result<String, String> {
         if depth > 32 {
@@ -383,15 +409,8 @@ impl CustomContext<'_> {
             match part {
                 Part::Literal(text) => out.push_str(text),
                 Part::Token(token) => {
-                    if let Some(kind) = token_kind(token) {
-                        let value = source_value(
-                            kind,
-                            self.batch,
-                            self.index,
-                            self.family,
-                            self.today,
-                            self.sku_revision,
-                        )?;
+                    if let Some((kind, argument)) = token_source(token) {
+                        let value = self.source_value(kind, &argument)?;
                         out.push_str(&if formula {
                             formula_literal(value)
                         } else {
@@ -720,20 +739,21 @@ pub fn prepare(
                     continue;
                 }
                 let index = m.sublot_index.unwrap_or(0);
+                let source = SourceContext {
+                    settings,
+                    batch,
+                    index,
+                    family,
+                    today,
+                    sku_revision,
+                };
                 let (kind, value) = match m.kind.as_str() {
                     _ if settings.needs_sublot(m) && index >= batch.rows.len() => {
                         ("clear", String::new())
                     }
-                    "custom" => CustomContext {
-                        settings,
-                        batch,
-                        index,
-                        family,
-                        today,
-                        sku_revision,
-                    }
-                    .resolve(&m.argument)
-                    .map_err(|error| context(format!("{}!{}: {error}", m.sheet, m.cell)))?,
+                    "custom" => source
+                        .resolve(&m.argument)
+                        .map_err(|error| context(format!("{}!{}: {error}", m.sheet, m.cell)))?,
                     "text" | "number" => {
                         if m.argument.trim().is_empty() {
                             return Err(context(tr!(
@@ -751,8 +771,9 @@ pub fn prepare(
                     }
                     "formula" => ("formula", m.argument.clone()),
                     other => {
-                        match source_value(other, batch, index, family, today, sku_revision)
-                            .map_err(&context)?
+                        match source
+                            .source_value(other, &m.argument)
+                            .map_err(|error| context(format!("{}!{}: {error}", m.sheet, m.cell)))?
                         {
                             Resolved::Text(text) => ("text", text),
                             Resolved::Number(n) => ("number", n),
@@ -1112,5 +1133,101 @@ mod tests {
         );
         assert!(select_jobs(&plan, &[]).is_err());
         assert!(select_jobs(&plan, &[3]).is_err());
+    }
+
+    #[test]
+    fn resolves_solution_sources_from_lot_and_batch_quantity() {
+        use crate::config::{CustomValue, Document, DocumentVersion, PrintSheet, Sku};
+        use crate::domain::InputValue;
+        use std::io::Write;
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("D1.xlsx");
+        let mut archive = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        archive
+            .start_file(
+                "[Content_Types].xml",
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        archive.write_all(b"<Types/>").unwrap();
+        archive.finish().unwrap();
+        let map = |cell: &str, kind: &str, argument: &str| Mapping {
+            sheet: "Sheet1".into(),
+            cell: cell.into(),
+            kind: kind.into(),
+            argument: argument.into(),
+            ..Default::default()
+        };
+        let mut config = Settings {
+            families: vec![Family {
+                name: "F".into(),
+                date_format: "yyyy/mm/dd".into(),
+                ..Default::default()
+            }],
+            skus: vec![Sku {
+                code: "51XY456E01".into(),
+                family: "F".into(),
+                documents: vec![Document {
+                    number: "D1".into(),
+                    active_version: "A".into(),
+                    versions: vec![DocumentVersion {
+                        version: "A".into(),
+                        template: path.to_str().unwrap().into(),
+                        sheets: vec![PrintSheet {
+                            name: "Sheet1".into(),
+                            ..Default::default()
+                        }],
+                        mappings: vec![
+                            map("A1", "line", ""),
+                            map("A2", "solution_quantity", "SOL1"),
+                            map("A3", "water_quantity", "sol1"),
+                            map("A4", "custom", "Mix"),
+                        ],
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+            }],
+            custom_values: vec![CustomValue {
+                name: "Mix".into(),
+                expression: "{Line}: {Solution SOL1} + {water sol1}".into(),
+            }],
+            solutions: crate::solution::tests::sample(),
+            ..Default::default()
+        };
+        let batches = |lot: &str| {
+            let row: Row = [
+                ("Finished Goods Catalog", "51XY456E01"),
+                ("Batch Number", lot),
+                ("Sub Batch Number", "S1"),
+                ("Batch quantity", "10500"),
+            ]
+            .into_iter()
+            .map(|(key, value)| (key.into(), InputValue::from(value)))
+            .collect();
+            group_rows(vec![row]).unwrap()
+        };
+        let today = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let plan = prepare(&config, 1, &batches("261125A151"), today, &[]).unwrap();
+        let value = |cell: &str| {
+            let w = plan.jobs[0].writes.iter().find(|w| w.cell == cell).unwrap();
+            (w.kind.as_str(), w.value.as_str())
+        };
+        assert_eq!(value("A1"), ("text", "BB1"));
+        assert_eq!(value("A2"), ("number", "1000"));
+        assert_eq!(value("A3"), ("number", "974"));
+        assert_eq!(value("A4"), ("text", "BB1: 1000 + 974"));
+        // Chuyền BB2 không có lượng giảm → lỗi nêu rõ ô.
+        let error = prepare(&config, 1, &batches("261125B151"), today, &[]).unwrap_err();
+        assert!(
+            error.contains("Sheet1!A2") && error.contains("BB2"),
+            "{error}"
+        );
+        // Dung dịch chưa khai báo → cấu hình không hợp lệ.
+        config.skus[0].documents[0].versions[0].mappings[1].argument = "SOL9".into();
+        assert!(prepare(&config, 1, &batches("261125A151"), today, &[]).is_err());
+        config.skus[0].documents[0].versions[0].mappings[1].argument = "SOL1".into();
+        config.custom_values[0].expression = "{Solution SOL9}".into();
+        assert!(config.validate_draft().is_err());
     }
 }

@@ -3,6 +3,20 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.2.0] - 2026-11-27
+
+### Tính năng
+
+- Tab Quản trị **Dung dịch**: lưu bảng Lượng giảm, định mức S/Kits, Buffer và
+  lượng nước; nhập từ file Excel (tự tìm bảng theo tên cột, đọc được `.xlsm`)
+  hoặc sửa từng dòng; ô **Tính thử** hiện từng bước tính cho một SKU / lot.
+- Nguồn ánh xạ mới **Solution Quantity**, **Water Quantity** (chọn dung dịch) và
+  **Line**: lượng dung dịch = làm tròn(Batch quantity × S/Kits × (1 + hao hụt) +
+  Buffer) − Lượng giảm, chuyền lấy từ ký tự trong số lot; lượng nước tra theo
+  chuyền, dung dịch và lượng dung dịch. Thiếu dữ liệu thì không cho in.
+- Giá trị tùy chỉnh dùng được token `{Line}`, `{Solution <dung dịch>}`,
+  `{Water <dung dịch>}`.
+
 ## [1.1.0] - 2026-11-27
 
 ### Sửa lỗi

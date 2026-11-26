@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::Family;
+use crate::solution::SolutionData;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Settings {
@@ -17,6 +18,9 @@ pub struct Settings {
     /// Script tự động hóa Windchill (kiểm tra phiên bản, tải tài liệu).
     #[serde(default)]
     pub automation: Automation,
+    /// Bảng tính lượng dung dịch / lượng nước (nguồn `solution_quantity`, `water_quantity`, `line`).
+    #[serde(default)]
+    pub solutions: SolutionData,
 }
 
 /// Tự động hóa trình duyệt cho Windchill.
@@ -537,6 +541,9 @@ pub const KINDS: &[&str] = &[
     "formula",
     "custom",
     "sku_revision",
+    "line",
+    "solution_quantity",
+    "water_quantity",
 ];
 
 /// Nguồn mặc định dùng được làm token `{Tên}` trong giá trị tùy chỉnh.
@@ -551,6 +558,13 @@ pub const TOKEN_SOURCES: &[(&str, &str)] = &[
     ("Manufacturing Date", "manufacturing_date"),
     ("Expiry Date", "expiry_date"),
     ("SKU Revision", "sku_revision"),
+    ("Line", "line"),
+];
+
+/// Nguồn có tham số là tên dung dịch; token tương ứng là `{<tiền tố> <dung dịch>}`.
+pub const SOLUTION_TOKENS: &[(&str, &str)] = &[
+    ("Solution", "solution_quantity"),
+    ("Water", "water_quantity"),
 ];
 
 /// Số ô tối đa của một vùng ánh xạ (Excel được điều khiển từng ô qua COM).
@@ -566,6 +580,27 @@ pub fn token_kind(name: &str) -> Option<&'static str> {
         .iter()
         .find(|(label, _)| same_name(label, name))
         .map(|(_, kind)| *kind)
+}
+
+/// Nguồn ứng với token `{name}`: nguồn mặc định (tham số rỗng) hoặc token dung
+/// dịch như `{Solution SOL1}` / `{Water SOL1}` (tham số = tên dung dịch).
+pub fn token_source(name: &str) -> Option<(&'static str, String)> {
+    if let Some(kind) = token_kind(name) {
+        return Some((kind, String::new()));
+    }
+    let name = name.trim();
+    SOLUTION_TOKENS.iter().find_map(|(prefix, kind)| {
+        let head = name.get(..prefix.len())?;
+        let rest = &name[prefix.len()..];
+        (head.eq_ignore_ascii_case(prefix) && rest.starts_with(char::is_whitespace))
+            .then(|| (*kind, rest.trim().to_string()))
+            .filter(|(_, solution)| !solution.is_empty())
+    })
+}
+
+/// Nguồn cần tên dung dịch ở cột giá trị.
+pub fn is_solution_kind(kind: &str) -> bool {
+    matches!(kind, "solution_quantity" | "water_quantity")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -765,8 +800,8 @@ impl Settings {
         let result = parse_expression(&custom.expression)
             .iter()
             .any(|part| match part {
-                Part::Token(token) => match token_kind(token) {
-                    Some(kind) => is_sublot_kind(kind),
+                Part::Token(token) => match token_source(token) {
+                    Some((kind, _)) => is_sublot_kind(kind),
                     None => self.needs_sublot_inner(token, stack),
                 },
                 Part::Literal(_) => false,
@@ -793,7 +828,7 @@ impl Settings {
         stack.push(&custom.name);
         for part in parse_expression(&custom.expression) {
             if let Part::Token(token) = part
-                && token_kind(token).is_none()
+                && token_source(token).is_none()
                 && let Some(next) = self.custom(token)
                 && let Some(name) = self.custom_cycle(next, stack)
             {
@@ -810,7 +845,7 @@ impl Settings {
             let name = custom.name.trim();
             if name.is_empty()
                 || name.contains(['{', '}'])
-                || token_kind(name).is_some()
+                || token_source(name).is_some()
                 || !names.insert(name.to_lowercase())
             {
                 return Err(tr!(
@@ -828,7 +863,13 @@ impl Settings {
             let formula = expression.starts_with('=');
             for part in parse_expression(expression) {
                 let Part::Token(token) = part else { continue };
-                if token_kind(token).is_some() {
+                if let Some((kind, solution)) = token_source(token) {
+                    if is_solution_kind(kind) && !self.solutions.has_solution(&solution) {
+                        return Err(tr!(
+                            "Giá trị tùy chỉnh {name}: dung dịch {solution} chưa được khai báo trong tab Dung dịch",
+                            "Custom value {name}: solution {solution} is not configured in the Solutions tab"
+                        ));
+                    }
                     continue;
                 }
                 let Some(other) = self.custom(token) else {
@@ -859,6 +900,7 @@ impl Settings {
     pub fn validate_draft(&self) -> Result<(), String> {
         self.validate_custom_values()?;
         self.automation.validate()?;
+        self.solutions.validate()?;
         let mut families = HashSet::new();
         for family in &self.families {
             if family.name.trim().is_empty() || !families.insert(&family.name) {
@@ -984,6 +1026,16 @@ impl Settings {
                                 doc.number
                             ));
                         }
+                        if is_solution_kind(&mapping.kind)
+                            && !self.solutions.has_solution(&mapping.argument)
+                        {
+                            return Err(tr!(
+                                "{}: ô {} cần chọn dung dịch đã khai báo trong tab Dung dịch",
+                                "{}: cell {} needs a solution configured in the Solutions tab",
+                                doc.number,
+                                mapping.cell
+                            ));
+                        }
                         if mapping.kind == "formula" && !mapping.argument.starts_with('=') {
                             return Err(tr!(
                                 "{}: công thức phải bắt đầu bằng =",
@@ -1063,6 +1115,24 @@ mod tests {
             default_value: String::new(),
             format: None,
         }
+    }
+
+    #[test]
+    fn reads_solution_tokens_and_old_settings_without_solutions() {
+        assert_eq!(token_source("Line"), Some(("line", String::new())));
+        assert_eq!(
+            token_source(" solution  SOL2 "),
+            Some(("solution_quantity", "SOL2".into()))
+        );
+        assert_eq!(
+            token_source("Water SOL3"),
+            Some(("water_quantity", "SOL3".into()))
+        );
+        assert_eq!(token_source("Solution"), None);
+        assert_eq!(token_source("SolutionX"), None);
+        let settings: Settings = serde_json::from_str(r#"{"skus":[]}"#).unwrap();
+        assert_eq!(settings.solutions, SolutionData::default());
+        assert_eq!(settings.solutions.lot_line_position, 7);
     }
 
     #[test]

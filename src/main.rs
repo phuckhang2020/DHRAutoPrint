@@ -3,7 +3,7 @@
 use dhr_auto_print::automation::runner::{self, Vars};
 use dhr_auto_print::config::{ExportColumns, Script, VersionKind};
 use dhr_auto_print::tr;
-use dhr_auto_print::{domain, excel, i18n, input, jobs, storage, versions};
+use dhr_auto_print::{domain, excel, i18n, input, jobs, solution, storage, versions};
 use serde::Serialize;
 use std::sync::{
     Mutex,
@@ -971,6 +971,82 @@ fn download_document(
     result
 }
 
+/// Chọn file Excel rồi đọc các bảng dung dịch (chưa lưu: giao diện thay vào cấu hình nháp).
+#[tauri::command(async)]
+fn import_solution_tables(
+    app: tauri::AppHandle,
+) -> Result<Option<solution::ImportedTables>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .set_title(tr!(
+            "Chọn file Excel chứa bảng dung dịch",
+            "Choose the Excel file with the solution tables"
+        ))
+        .add_filter("Excel", &["xlsx", "xlsm"])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    let result = solution::import_file(&path);
+    log_result(&app, "import_solutions", &result, |t| {
+        let count = |n: Option<usize>| n.map_or("—".to_string(), |n| n.to_string());
+        Some(format!(
+            "{} · reduction {} · S/Kits {} · buffer {} · water {}",
+            path.file_name().unwrap_or_default().to_string_lossy(),
+            count(t.reductions.as_ref().map(Vec::len)),
+            count(t.kit_rates.as_ref().map(Vec::len)),
+            count(t.buffers.as_ref().map(Vec::len)),
+            count(t.waters.as_ref().map(Vec::len)),
+        ))
+    });
+    result.map(Some)
+}
+
+/// Kết quả Tính thử cho một dung dịch.
+#[derive(Serialize)]
+struct SolutionTrial {
+    solution: String,
+    calculation: Option<solution::Calculation>,
+    water: Option<f64>,
+    error: String,
+}
+
+/// Tính thử lượng dung dịch / lượng nước của mọi dung dịch với dữ liệu nháp.
+#[tauri::command]
+fn solution_preview(
+    data: solution::SolutionData,
+    sku: String,
+    lot: String,
+    quantity: f64,
+) -> Result<Vec<SolutionTrial>, String> {
+    data.validate()?;
+    if !quantity.is_finite() || quantity < 0.0 {
+        return Err(tr!("Số lượng không hợp lệ", "Invalid quantity"));
+    }
+    Ok(data
+        .buffers
+        .iter()
+        .map(|b| {
+            let result = data
+                .calculate(&sku, &lot, quantity, &b.solution)
+                .map(|c| (data.water(&c.line, &b.solution, c.amount), c));
+            match result {
+                Ok((water, c)) => SolutionTrial {
+                    solution: b.solution.clone(),
+                    water: water.as_ref().ok().copied(),
+                    error: water.err().unwrap_or_default(),
+                    calculation: Some(c),
+                },
+                Err(error) => SolutionTrial {
+                    solution: b.solution.clone(),
+                    calculation: None,
+                    water: None,
+                    error,
+                },
+            }
+        })
+        .collect())
+}
+
 /// Hoạt động giao diện được phép ghi (quyết định khi kiểm tra phiên bản trước khi in).
 const UI_EVENTS: &[&str] = &[
     "version_update_chosen",
@@ -1041,7 +1117,9 @@ fn main() {
             check_versions,
             download_document,
             log_event,
-            query_log
+            query_log,
+            import_solution_tables,
+            solution_preview
         ])
         .run(tauri::generate_context!())
         .expect("Không thể khởi động DHR Auto Print");

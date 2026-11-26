@@ -29,19 +29,24 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 | `src/jobs.rs` | `prepare()` tạo `Plan` (danh sách `PrintJob` + `CellWrite`), kiểm tra coverage sub-batch, hash template. |
 | `src/excel.rs` + `src/excel.ps1` (+ `src/page_setup.ps1` đọc thiết lập trang) | Sao chép template sang thư mục tạm, gửi JSON cho PowerShell 5.1 điều khiển Excel. `Target = Printer{name} \| Pdf`; `Mode = Validate \| Print \| Pdf`. Script ghi kèm BOM UTF-8. |
 | `src/automation/` | `locator.rs` biên dịch element dán từ DevTools → CSS/XPath (bỏ id động); `runner.rs` điều khiển cửa sổ WebView2 `windchill` + popup thật `windchill-popup-N` (`NewWindowResponse::Create` + `window_features`, giữ `window.opener`); `with_webview` → `ExecuteScript` + CDP `Input.*`; bước tìm phần tử chạy trên popup mới nhất trước; `DownloadTarget { dir, place }` đặt đích lưu trong `on_download` (đường dẫn phải dùng `\`, WebView2 từ chối đường dẫn lẫn `/`); trang hiển thị thẳng file (không phải HTML) được tải lại bằng `saveSelf()`; chờ đăng nhập SSO tối đa 5 phút; `runtime.js` tìm phần tử trong iframe/shadow DOM. |
+| `src/solution.rs` | `SolutionData` (bảng Lượng giảm, S/Kits, Buffer, nước, mã chuyền trong lot, % hao hụt) trong `Settings.solutions`; `calculate`/`water`/`round_batch`; `parse_tables` tìm bảng theo tên cột, `import_file` đọc `.xlsx/.xlsm`. Lệnh `import_solution_tables`, `solution_preview`. |
 | `src/versions.rs` | Đọc file export Windchill (xlsx/csv, tự tìm dòng tiêu đề, đoán dấu phân cách), `revision("B.3")="B"`, so sánh revision, `check()` trước khi in. |
 | `src/storage.rs` | SQLite: cấu hình JSON + revision chống ghi đè. |
 | `src/i18n.rs` | `tr!("VI", "EN", args)` cho mọi thông báo backend; `set_english`. |
 | `web/app.js`, `web/i18n.js`, `web/index.html` | UI thuần JS (render bằng template string, luôn `e()`/`escapeHtml`), chuỗi giao diện qua `t(key)`; từ điển `[vi, en]` trong `i18n.js`. |
 
-## Mô hình dữ liệu ánh xạ (14 nguồn)
+## Mô hình dữ liệu ánh xạ (17 nguồn)
 
 `text`, `number` (giá trị cố định ở `argument`), `batch`, `sub_batch` (Sub
 Batch Number đầy đủ), `sub_batch_text` (hậu tố sau `<batch>-`), `mixing_batch`
 (Mixing Lot), `batch_quantity`, `sub_batch_quantity`, `issue_date`,
 `manufacturing_date` (Planned Date), `expiry_date`, `formula` (bắt đầu `=`),
 `custom` (`argument` = tên trong `Settings.custom_values`), `sku_revision`
-(revision Released của SKU từ dữ liệu phiên bản; `prepare(..., versions)`, thiếu → lỗi).
+(revision Released của SKU từ dữ liệu phiên bản; `prepare(..., versions)`, thiếu → lỗi),
+`line` (chuyền từ ký tự trong số lot), `solution_quantity`, `water_quantity`
+(`argument` = tên dung dịch trong bảng Buffer; T = Batch quantity; thiếu dữ liệu → lỗi).
+Token dung dịch `{Solution X}`/`{Water X}`: `config::token_source` ↔ `tokenSource` trong `app.js`.
+`jobs::SourceContext` gom ngữ cảnh cho `source_value` và giá trị tùy chỉnh.
 `Mapping.cell` nhận ô `A1` hoặc vùng `A1:D3` (`parse_target`, tối đa
 `MAX_RANGE_CELLS`, không chồng lấn); `excel.ps1` ghi từng ô của vùng, công thức
 fill qua `FormulaR1C1` của ô đầu. Giá trị tùy chỉnh: token `{Tên}`
