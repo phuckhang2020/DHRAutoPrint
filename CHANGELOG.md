@@ -3,7 +3,7 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
-## [Chưa phát hành]
+## [1.1.0] - 2026-11-27
 
 ### Sửa lỗi
 
@@ -23,6 +23,10 @@ bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 - Màn xem trước hiện **số trang của từng worksheet** và tổng số trang của tài
   liệu; cảnh báo khi các sheet sub-batch của cùng tài liệu có số trang khác
   nhau.
+- **Chọn tài liệu cần in / xuất PDF** bằng ô tick sau khi kiểm tra (mặc định
+  chọn tất cả; có nút Chọn tất cả / Bỏ chọn tất cả).
+- **Đổi thứ tự** tài liệu trong SKU (cũng là thứ tự in) và các ô ánh xạ bằng
+  nút ↑/↓.
 
 ## [1.0.0] - 2026-11-23
 
