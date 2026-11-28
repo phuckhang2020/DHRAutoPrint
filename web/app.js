@@ -1353,6 +1353,26 @@ async function installUpdate() {
   try { await invoke("install_update", { url: info.url }); }
   catch (error) { state.update.status = "newer"; renderVersionBadge(); throw error; }
 }
+let renderedView = "";
+// Đường dẫn chỉ số con từ `root` đến `node`, để tìm lại phần tử tương ứng sau khi render lại.
+function nodePath(root, node) {
+  const path = [];
+  for (let el = node; el && el !== root; el = el.parentElement) path.unshift(Array.prototype.indexOf.call(el.parentElement.children, el));
+  return path.join(".");
+}
+function saveScrolls(root) {
+  const saved = { window: window.scrollY, nodes: [] };
+  root.querySelectorAll("*").forEach((node) => { if (node.scrollTop > 0) saved.nodes.push([nodePath(root, node), node.scrollTop]); });
+  return saved;
+}
+function restoreScrolls(root, saved) {
+  for (const [path, top] of saved.nodes) {
+    let node = root;
+    for (const i of path.split(".")) node = node?.children[Number(i)];
+    if (node) node.scrollTop = top;
+  }
+  if (saved.window) window.scrollTo(window.scrollX, saved.window);
+}
 function render() {
   renderVersionBadge();
   document.querySelectorAll("#nav button").forEach((node) => {
@@ -1366,9 +1386,15 @@ function render() {
     return;
   }
   closeInfo();
-  $("#content").innerHTML = ({ overview, input: inputPage, queue: queuePage, admin: adminPage, versions: versionsPage })[state.page]();
+  const content = $("#content");
+  // Cùng trang/tab: giữ vị trí cuộn của các vùng cuộn (cột Quản trị, danh sách, bảng).
+  const view = `${state.page}|${state.tab}`;
+  const scrolls = view === renderedView ? saveScrolls(content) : null;
+  renderedView = view;
+  content.innerHTML = ({ overview, input: inputPage, queue: queuePage, admin: adminPage, versions: versionsPage })[state.page]();
   fitLayout();
-  fitLists($("#content"));
+  fitLists(content);
+  if (scrolls) restoreScrolls(content, scrolls);
   $("#content").inert = state.working;
   if (state.focusAfterRender) {
     const target = document.querySelector(state.focusAfterRender);

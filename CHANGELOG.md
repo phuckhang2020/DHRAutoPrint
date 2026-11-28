@@ -3,6 +3,19 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.4.1] - 2026-11-29
+
+### Thay đổi
+
+- Sub-batch không có trong dữ liệu: **Sub-Batch** và **Sub-Batch Quantity**
+  (kể cả qua Giá trị tùy chỉnh) giờ cũng ghi `N/A` như Sub-Batch (text), thay
+  vì xóa trống ô.
+
+### Giao diện
+
+- Quản trị: đổi thiết lập khi đã cuộn xuống không còn làm danh sách/cột nhảy
+  về đầu; vị trí cuộn được giữ nguyên.
+
 ## [1.4.0] - 2026-11-29
 
 ### Tính năng

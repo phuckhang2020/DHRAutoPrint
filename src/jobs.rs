@@ -6,9 +6,7 @@ use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::{
-    DocumentVersion, Mapping, PageSetup, Part, Settings, parse_expression, token_source,
-};
+use crate::config::{DocumentVersion, PageSetup, Part, Settings, parse_expression, token_source};
 use crate::domain::{Batch, Family, Row, expiration_date, group_rows};
 use crate::solution::format_number;
 use crate::versions::DocVersion;
@@ -267,8 +265,6 @@ enum Resolved {
     Text(String),
     Number(String),
     Date(NaiveDate),
-    /// Sub-batch không tồn tại: ô được xóa trống.
-    Missing,
 }
 
 /// Dữ liệu dùng để lấy giá trị nguồn cho một batch / sub-batch.
@@ -331,12 +327,8 @@ impl SourceContext<'_> {
         "sub_batch_count" => Resolved::Number(batch.rows.len().to_string()),
         "sub_batch" | "sub_batch_text" | "sub_batch_quantity" => {
             let Some(row) = batch.rows.get(index) else {
-                // Sub-batch không có trong input: Sub-Batch (text) ghi N/A, còn lại để trống.
-                return Ok(if kind == "sub_batch_text" {
-                    Resolved::Text(NOT_AVAILABLE.into())
-                } else {
-                    Resolved::Missing
-                });
+                // Sub-batch không có trong input: mọi nguồn Sub-Batch ghi N/A.
+                return Ok(Resolved::Text(NOT_AVAILABLE.into()));
             };
             match kind {
                 "sub_batch" => {
@@ -376,16 +368,8 @@ impl SourceContext<'_> {
     }
 }
 
-/// Giá trị ghi cho Sub-Batch (text) khi sub-batch không tồn tại.
+/// Giá trị ghi cho các nguồn Sub-Batch khi sub-batch không tồn tại.
 const NOT_AVAILABLE: &str = "N/A";
-
-/// Ánh xạ dùng Sub-Batch (text) (trực tiếp hoặc qua giá trị tùy chỉnh): sub-batch
-/// thiếu vẫn được tính để ghi `N/A` thay vì xóa trống ô.
-fn uses_sub_batch_text(settings: &Settings, m: &Mapping) -> bool {
-    m.kind == "sub_batch_text"
-        || (m.kind == "custom"
-            && settings.custom_uses(&m.argument, |kind| kind == "sub_batch_text"))
-}
 
 fn excel_string(text: &str) -> String {
     format!("\"{}\"", text.replace('"', "\"\""))
@@ -398,7 +382,6 @@ fn formula_literal(value: Resolved) -> String {
         Resolved::Number(n) if n.starts_with('-') => format!("({n})"),
         Resolved::Number(n) => n,
         Resolved::Date(d) => format!("DATE({})", d.format("%Y,%-m,%-d")),
-        Resolved::Missing => "\"\"".into(),
     }
 }
 
@@ -414,7 +397,6 @@ fn text_literal(value: Resolved, family: &Family) -> String {
             };
             d.format(format).to_string()
         }
-        Resolved::Missing => String::new(),
     }
 }
 
@@ -771,12 +753,6 @@ pub fn prepare(
                     sku_revision,
                 };
                 let (kind, value) = match m.kind.as_str() {
-                    _ if settings.needs_sublot(m)
-                        && index >= batch.rows.len()
-                        && !uses_sub_batch_text(settings, m) =>
-                    {
-                        ("clear", String::new())
-                    }
                     "custom" => source
                         .resolve(&m.argument)
                         .map_err(|error| context(format!("{}!{}: {error}", m.sheet, m.cell)))?,
@@ -804,7 +780,6 @@ pub fn prepare(
                             Resolved::Text(text) => ("text", text),
                             Resolved::Number(n) => ("number", n),
                             Resolved::Date(d) => ("date", d.to_string()),
-                            Resolved::Missing => ("clear", String::new()),
                         }
                     }
                 };
@@ -1075,9 +1050,9 @@ mod tests {
         assert_eq!(value("B2"), pair("text", "B-BB"));
         assert_eq!(value("C1"), pair("text", "BA"));
         assert_eq!(value("D2"), pair("number", "80"));
-        assert_eq!(value("B3"), pair("clear", ""));
+        assert_eq!(value("B3"), pair("text", "N/A"));
         assert_eq!(value("C3"), pair("text", "N/A"));
-        assert_eq!(value("D3"), pair("clear", ""));
+        assert_eq!(value("D3"), pair("text", "N/A"));
         assert_eq!(value("E1"), pair("formula", "=200*5%"));
         assert_eq!(value("E2"), pair("text", "B/BB \"M01\""));
         assert_eq!(value("E3"), pair("text", "B/N/A \"M01\""));
