@@ -74,31 +74,8 @@ pub fn translate(text: &str) -> Result<Translation, String> {
     }
     let source = detect(text);
     let target = if source == "vi" { "en" } else { "vi" };
-    // URL truyền qua biến môi trường, không ghép vào lệnh. Invoke-WebRequest dùng proxy
-    // và thông tin đăng nhập mặc định của Windows (mạng công ty).
-    const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
-        [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
-        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; \
-        [Net.WebRequest]::DefaultWebProxy.Credentials = [Net.CredentialCache]::DefaultCredentials; \
-        (Invoke-WebRequest -Uri $env:DHR_TRANSLATE_URL -UseBasicParsing -UseDefaultCredentials -TimeoutSec 10).Content";
-    let output = crate::excel::powershell()?
-        .env("DHR_TRANSLATE_URL", request_url(text, source, target))
-        .args(["-Command", SCRIPT])
-        .output()
-        .map_err(|e| {
-            tr!(
-                "Không chạy được PowerShell: {e}",
-                "Could not run PowerShell: {e}"
-            )
-        })?;
-    if !output.status.success() {
-        return Err(tr!(
-            "Không dịch được (kiểm tra kết nối Internet): {}",
-            "Translation failed (check the Internet connection): {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    let translated = parse_response(&String::from_utf8_lossy(&output.stdout))?;
+    let body = crate::net::get_text(&request_url(text, source, target), 10)?;
+    let translated = parse_response(&body)?;
     let (vi, en) = if source == "vi" {
         (text.to_string(), translated)
     } else {

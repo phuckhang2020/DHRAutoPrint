@@ -216,6 +216,15 @@ Mỗi script kiểm tra có thể gồm nhiều bước **Click tải file**; ap
 export của script đó. Cấu hình cũ chỉ có một script kiểm tra được chuyển thành
 script **SKU** (cùng dữ liệu đã nạp); hãy cấu hình thêm script tài liệu.
 
+## Cập nhật phiên bản
+
+Chân thanh bên trái hiện phiên bản đang dùng. Khi mở app, app kiểm tra bản mới
+trên GitHub Releases (cần Internet; bấm vào dòng trạng thái để kiểm tra lại). Có
+bản mới thì bấm **Cập nhật**: app tải bản phát hành, thay file chương trình, tự
+đóng rồi mở lại; cấu hình và dữ liệu giữ nguyên. Hãy lưu cấu hình trước khi cập
+nhật. App cần nằm trong thư mục có quyền ghi (vd Desktop, Documents — không phải
+Program Files).
+
 ## Nhật ký hoạt động
 
 **Quản trị → Nhật ký** liệt kê các hoạt động trên máy (mở app, lưu cấu hình,

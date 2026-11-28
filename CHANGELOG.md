@@ -3,6 +3,22 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.4.0] - 2026-11-29
+
+### Tính năng
+
+- Chân thanh bên trái hiện **phiên bản app** và tự kiểm tra bản mới trên GitHub
+  Releases khi mở app (bấm vào dòng trạng thái để kiểm tra lại). Có bản mới thì
+  hiện nút **Cập nhật**: app tải bản phát hành, thay file chương trình, tự đóng
+  và mở lại; cấu hình và dữ liệu giữ nguyên. Không cập nhật khi đang in/xuất
+  hoặc chạy Windchill.
+
+### Giao diện
+
+- Danh sách SKU, tài liệu và Giá trị tùy chỉnh luôn xếp sát từ trên xuống
+  (trước đây khi lọc còn ít mục, các mục bị dàn cách xa nhau).
+- Nhật ký: bảng có thanh cuộn riêng, giữ dòng tiêu đề khi cuộn.
+
 ## [1.3.0] - 2026-11-28
 
 ### Tính năng

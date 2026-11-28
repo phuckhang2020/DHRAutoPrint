@@ -1188,10 +1188,44 @@ fn query_log(
     storage::query_log(&database(&app)?, &from, &to, &user, 1000)
 }
 
+#[tauri::command]
+fn app_version() -> &'static str {
+    dhr_auto_print::update::current_version()
+}
+
+#[tauri::command(async)]
+fn check_update() -> Result<dhr_auto_print::update::UpdateInfo, String> {
+    dhr_auto_print::update::check()
+}
+
+/// Tải và cài bản mới rồi mở lại app (không chạy khi đang in/xuất hoặc chạy Windchill).
+#[tauri::command(async)]
+fn install_update(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<(), String> {
+    let exe = {
+        let _operation = operation(&state)?;
+        let result = dhr_auto_print::update::install(&url);
+        log_result(&app, "install_update", &result, |_| Some(url.clone()));
+        result?
+    };
+    std::process::Command::new(&exe).spawn().map_err(|e| {
+        tr!(
+            "Đã cài bản mới nhưng không mở lại được app ({e}); hãy mở lại bằng tay",
+            "The new version is installed but the app could not restart ({e}); open it again manually"
+        )
+    })?;
+    app.exit(0);
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
         .setup(|app| {
+            dhr_auto_print::update::cleanup();
             log(
                 app.handle(),
                 "app_start",
@@ -1231,7 +1265,10 @@ fn main() {
             log_event,
             query_log,
             import_solution_tables,
-            solution_preview
+            solution_preview,
+            app_version,
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("Không thể khởi động DHR Auto Print");

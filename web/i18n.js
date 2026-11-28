@@ -2,8 +2,6 @@
 const strings = {
   // Khung ứng dụng
   "app.workspace": ["KHÔNG GIAN LÀM VIỆC", "WORKSPACE"],
-  "app.local": ["Làm việc cục bộ", "Working locally"],
-  "app.localDetail": ["Dữ liệu trên máy này", "Data stays on this computer"],
   "app.footer": ["Chỉ gửi lệnh in sau khi kiểm tra và xác nhận. Mẫu gốc luôn được giữ nguyên.", "Print jobs are sent only after checking and confirming. Original templates are never modified."],
   "app.navLabel": ["Điều hướng chính", "Main navigation"],
   "theme.dark": ["Chế độ tối", "Dark mode"],
@@ -221,6 +219,7 @@ const strings = {
   "log.import_versions": ["Nạp file export", "Export file import"],
   "log.import_solutions": ["Nhập bảng dung dịch", "Solution tables import"],
   "log.download_document": ["Tải tài liệu mới", "New document download"],
+  "log.install_update": ["Cập nhật phiên bản app", "App update"],
   "log.automation_test": ["Chạy thử script Windchill", "Windchill script test run"],
   "log.version_update_chosen": ["Phiên bản mới: chọn cập nhật", "New version: chose to update"],
   "log.version_old_confirmed": ["Phiên bản mới: xác nhận dùng phiên bản cũ", "New version: confirmed using the old version"],
@@ -682,6 +681,17 @@ const strings = {
   "cat.translateFailed": ["Không dịch được ({error}); hãy tự nhập tên còn lại.", "Could not translate ({error}); type the other name yourself."],
   "cat.inUse": ["Loại đang được dùng bởi: {values}. Hãy đổi loại của các giá trị này trước.", "The category is used by: {values}. Change their category first."],
   "cat.deleteText": ["Xóa loại {name}? Giá trị đang chọn sẽ thành Chưa phân loại.", "Delete category {name}? The selected value becomes Uncategorized."],
+
+  // Phiên bản app và cập nhật (v1.4.0)
+  "upd2.checking": ["Đang kiểm tra bản mới…", "Checking for updates…"],
+  "upd2.latest": ["Đã là bản mới nhất", "Up to date"],
+  "upd2.failed": ["Không kiểm tra được bản mới · thử lại", "Could not check for updates · retry"],
+  "upd2.newer": ["Có bản mới v{version}", "New version v{version}"],
+  "upd2.install": ["Cập nhật", "Update"],
+  "upd2.installing": ["Đang tải và cài bản mới…", "Downloading and installing…"],
+  "upd2.title": ["Cập nhật DHR Auto Print", "Update DHR Auto Print"],
+  "upd2.confirm": ["Cập nhật từ v{current} lên v{version}? App sẽ tải bản mới, tự đóng và mở lại. Cấu hình và dữ liệu được giữ nguyên.", "Update from v{current} to v{version}? The app downloads the new version, closes and reopens. Settings and data are kept."],
+  "upd2.confirmDirty": ["Cấu hình đang có thay đổi CHƯA LƯU sẽ bị mất. Cập nhật từ v{current} lên v{version}? App sẽ tải bản mới, tự đóng và mở lại.", "UNSAVED configuration changes will be lost. Update from v{current} to v{version}? The app downloads the new version, closes and reopens."],
 };
 
 let current = "vi";

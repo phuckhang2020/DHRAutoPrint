@@ -31,7 +31,9 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 | `src/automation/` | `locator.rs` biên dịch element dán từ DevTools → CSS/XPath (bỏ id động); `runner.rs` điều khiển cửa sổ WebView2 `windchill` + popup thật `windchill-popup-N` (`NewWindowResponse::Create` + `window_features`, giữ `window.opener`); `with_webview` → `ExecuteScript` + CDP `Input.*`; bước tìm phần tử chạy trên popup mới nhất trước; `DownloadTarget { dir, place }` đặt đích lưu trong `on_download` (đường dẫn phải dùng `\`, WebView2 từ chối đường dẫn lẫn `/`); trang hiển thị thẳng file (không phải HTML) được tải lại bằng `saveSelf()`; chờ đăng nhập SSO tối đa 5 phút; `runtime.js` tìm phần tử trong iframe/shadow DOM. |
 | `src/solution.rs` | `SolutionData` (bảng Lượng giảm, S/Kits, Buffer, nước, mã chuyền trong lot, % hao hụt) trong `Settings.solutions`; `calculate`/`water`/`round_batch`; `parse_tables` tìm bảng theo tên cột, `import_file` đọc `.xlsx/.xlsm`. Lệnh `import_solution_tables`, `solution_preview`. |
 | `src/versions.rs` | Đọc file export Windchill (xlsx/csv, tự tìm dòng tiêu đề, đoán dấu phân cách), `revision("B.3")="B"`, so sánh revision, `check()` trước khi in. |
-| `src/translate.rs` | `detect` (có dấu tiếng Việt → vi), `translate` gọi Google Translate (`translate_a/single?client=gtx`) qua PowerShell `Invoke-WebRequest` (proxy/credential mặc định của Windows, URL qua biến môi trường `DHR_TRANSLATE_URL`); lệnh `translate_text`. Chỉ dùng cho tên Loại giá trị tùy chỉnh. |
+| `src/translate.rs` | `detect` (có dấu tiếng Việt → vi), `translate` gọi Google Translate (`translate_a/single?client=gtx`) qua `net::get_text`; lệnh `translate_text`. Chỉ dùng cho tên Loại giá trị tùy chỉnh. |
+| `src/net.rs` | `download(url, path, timeout)` / `get_text` qua PowerShell `Invoke-WebRequest` (proxy/credential mặc định Windows, URL qua biến môi trường); dùng cho dịch và cập nhật. |
+| `src/update.rs` | Tự cập nhật từ GitHub Releases (`releases/latest`, asset **bắt buộc** tên `DHRAutoPrint-vX.Y.Z-windows-x64.zip` chứa `dhr_auto_print.exe`): `compare_versions`, `parse_release`, `extract_exe`, `replace_exe` (đổi exe đang chạy thành `.old.exe`, chép exe mới), `cleanup` khi khởi động. Lệnh `app_version`, `check_update`, `install_update` (mở lại exe rồi `app.exit`). JS: `renderVersionBadge`/`checkUpdate`/`installUpdate` ở `#version-badge` chân sidebar. |
 | `src/storage.rs` | SQLite: cấu hình JSON + revision chống ghi đè. |
 | `src/i18n.rs` | `tr!("VI", "EN", args)` cho mọi thông báo backend; `set_english`. |
 | `web/app.js`, `web/i18n.js`, `web/index.html` | UI thuần JS (render bằng template string, luôn `e()`/`escapeHtml`), chuỗi giao diện qua `t(key)`; từ điển `[vi, en]` trong `i18n.js`. Hướng dẫn chỉ hiện qua `infoButton(keys)`/`infoText(text, copy)` (popover `#info-pop`), không viết đoạn `help` tĩnh; danh sách cuộn `.scroll-list[data-rows=N]` + `fitLists()`; tab Dung dịch/Windchill dùng `sectionLayout` (`state.solSection`/`windchillSection`). |
@@ -108,6 +110,7 @@ hoặc commit message. Có thể dùng chúng trên máy để kiểm thử th�
    `DHRAutoPrint-vX.Y.Z-windows-x64.zip`, rồi
    `gh release create vX.Y.Z <zip> --title "DHR Auto Print vX.Y.Z" --notes-file <ghi chú>`.
    `gh` cài qua winget tại `C:\Program Files\GitHub CLI\gh.exe`.
+   Tên zip phải đúng mẫu trên: tính năng tự cập nhật trong app tìm asset theo tên này.
 
 ## Việc còn mở
 

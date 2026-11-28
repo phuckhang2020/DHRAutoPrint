@@ -16,6 +16,7 @@ const state = {
   versionTables: { sku: null, document: null }, vfilter: { sku: { text: "" }, document: { text: "", status: "" } }, autoMark: "", autoUpdating: false, versionTab: "sku",
   log: { preset: "24h", from: "", to: "", user: "", page: null, loading: false, error: "" },
   skuFilter: "", customFilter: { text: "", kind: "" }, solSection: "general", windchillSection: "connect",
+  update: { status: "checking", current: "", info: null, error: "" },
   solFilter: {}, trial: { sku: "", lot: "", quantity: "", results: null },
 };
 try { state.target = localStorage.getItem("dhr-target") || "printer:"; } catch (error) { console.error("Không đọc được đích in:", error); }
@@ -882,7 +883,7 @@ function logPage() {
       <label class="field">${e(t("log.user"))}<input data-scope="log" data-field="user" value="${e(log.user)}" placeholder="${e(t("log.userPlaceholder"))}"></label>
     </div>
     ${log.error ? `<div class="banner error">${e(log.error)}</div>` : ""}
-    ${table([t("log.at"), t("log.user"), t("log.action"), t("log.detail"), t("log.result")], rows, t("log.none"))}
+    <div class="table-scroll">${table([t("log.at"), t("log.user"), t("log.action"), t("log.detail"), t("log.result")], rows, t("log.none"))}</div>
     <p class="help">${e(count)}</p></div>`;
 }
 
@@ -1318,7 +1319,42 @@ function applyStaticText() {
   setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
 }
 
+// Chân sidebar: phiên bản app và trạng thái bản mới (ngoài #content).
+function renderVersionBadge() {
+  const box = $("#version-badge");
+  if (!box) return;
+  const u = state.update;
+  const dot = u.status === "newer" ? "warn" : u.status === "error" ? "muted" : "";
+  let line;
+  if (u.status === "checking") line = `<span>${e(t("upd2.checking"))}</span>`;
+  else if (u.status === "installing") line = `<span>${e(t("upd2.installing"))}</span>`;
+  else if (u.status === "newer") line = `<span class="update-new">${e(t("upd2.newer", { version: u.info.latest }))}${u.info.notes ? infoText(u.info.notes) : ""}</span>${button(t("upd2.install"), "update-install", "primary small")}`;
+  else if (u.status === "error") line = `<button type="button" class="link-button" data-action="update-check" title="${e(u.error)}">${e(t("upd2.failed"))}</button>`;
+  else line = `<button type="button" class="link-button" data-action="update-check">${e(t("upd2.latest"))}</button>`;
+  box.innerHTML = `<div class="status-dot ${dot}"></div><div class="version-info"><strong>DHR Auto Print ${e(u.current ? `v${u.current}` : "")}</strong>${line}</div>`;
+}
+async function checkUpdate() {
+  state.update.status = "checking"; renderVersionBadge();
+  try {
+    if (!state.update.current) state.update.current = await invoke("app_version");
+    const info = await invoke("check_update");
+    state.update.info = info; state.update.current = info.current;
+    state.update.status = info.newer ? "newer" : "latest";
+  } catch (error) { state.update.status = "error"; state.update.error = String(error); }
+  renderVersionBadge();
+}
+async function installUpdate() {
+  const info = state.update.info;
+  if (!info?.newer) return;
+  if (state.automationRunning || state.working) throw t("auto.busy");
+  const text = t(state.dirty ? "upd2.confirmDirty" : "upd2.confirm", { current: info.current, version: info.latest });
+  if (await choice(t("upd2.title"), text, [["install", t("upd2.install")]]) !== "install") return;
+  state.update.status = "installing"; renderVersionBadge();
+  try { await invoke("install_update", { url: info.url }); }
+  catch (error) { state.update.status = "newer"; renderVersionBadge(); throw error; }
+}
 function render() {
+  renderVersionBadge();
   document.querySelectorAll("#nav button").forEach((node) => {
     const active = node.dataset.page === state.page;
     node.classList.toggle("active", active);
@@ -1409,6 +1445,8 @@ async function action(name, node) {
     case "sol-section": state.solSection = node.dataset.value; break;
     case "windchill-section": state.windchillSection = node.dataset.value; break;
     case "info": showInfo(node); return;
+    case "update-check": await checkUpdate(); return;
+    case "update-install": await installUpdate(); return;
     case "copy-text": await copyText(node.dataset.copy); return;
     case "tab-log": state.tab = "log"; loadLog(); break;
     case "log-refresh": loadLog(); break;
@@ -2022,4 +2060,6 @@ async function loadSettings() {
   }
 }
 loadSettings();
+invoke?.("app_version").then((v) => { state.update.current = v; renderVersionBadge(); }).catch(() => {});
+checkUpdate();
 setInterval(() => { autoUpdateTick().catch((error) => console.error("Tự động cập nhật:", error)); }, 30000);

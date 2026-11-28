@@ -202,7 +202,7 @@ h1 .info-btn { width: 22px; height: 22px; font-size: 13px; margin-left: 10px; }
 .info-code code { flex: 1; min-width: 0; font-family: Consolas, monospace; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-alt); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
 label.field > span { display: inline-flex; align-items: center; }
 /* Danh sách cuộn, tìm kiếm, mục có nút phụ */
-.scroll-list { position: relative; overflow-y: auto; padding-right: 2px; }
+.scroll-list { position: relative; overflow-y: auto; padding-right: 2px; align-content: start; align-items: start; }
 .list-search { margin-bottom: 10px; }
 .list-filters { display: grid; grid-template-columns: minmax(0, 1fr) 112px; gap: 6px; margin-bottom: 10px; }
 .list-item { display: flex; align-items: center; gap: 4px; border: 1px solid transparent; border-radius: 9px; }
@@ -243,3 +243,13 @@ label.field > span { display: inline-flex; align-items: center; }
 /* Card danh sách cao hết cột (tab Giá trị tùy chỉnh) */
 .admin-layout > .admin-fill { height: 100%; display: flex; flex-direction: column; overflow: hidden; }
 .admin-fill > .scroll-list { flex: 1 1 auto; min-height: 0; }
+/* Phiên bản app ở chân sidebar */
+.version-info { min-width: 0; display: grid; gap: 4px; }
+.version-info .button { justify-self: start; margin-top: 4px; }
+.update-new { color: var(--warning) !important; font-weight: 650; display: inline-flex !important; align-items: center; }
+.link-button { border: 0; background: none; padding: 0; color: var(--muted); font-size: 12px; text-align: left; }
+.link-button:hover { color: var(--accent); text-decoration: underline; }
+.status-dot.warn { background: #e0a030; box-shadow: 0 0 0 4px #e0a03021; }
+.status-dot.muted { background: var(--muted); box-shadow: none; }
+#version-badge { align-items: flex-start; }
+#version-badge .status-dot { margin-top: 4px; flex: none; }
