@@ -365,6 +365,7 @@ fn check_rounds(script: &Script, settings: &dhr_auto_print::config::Settings) ->
                         rounds.push(vars(&[
                             ("SKU", &sku.code),
                             ("Document Number", &doc.number),
+                            ("Số Tài liệu", &doc.number),
                             ("Version", &doc.active_version),
                             ("Today", &today),
                         ]));
@@ -501,7 +502,8 @@ fn automation_test_run(
         &[sample],
         runner::DownloadTarget::folder(dir.path()),
         &state.automation,
-    )?;
+    )?
+    .concat();
     let rows = if kind.ends_with("_check") {
         parse_exports(&files, &columns)?.len()
     } else {
@@ -544,7 +546,8 @@ fn update_versions_run(
         &check_rounds(script, &settings),
         runner::DownloadTarget::folder(&folder),
         &state.automation,
-    )?;
+    )?
+    .concat();
     let rows = parse_exports(&files, &script.export_columns())?;
     storage::save_versions(&mut database(&app)?, kind, &rows, &now_text(), "auto")?;
     Ok(UpdateResult {
@@ -624,22 +627,132 @@ fn check_versions(
     ))
 }
 
-#[derive(Serialize)]
-struct DownloadedDocument {
-    path: String,
-    sheets: Vec<String>,
-    revision: String,
-    version: String,
+/// Thư mục lưu tài liệu của một SKU: thư mục template của version hiện hành.
+fn document_folder(doc: &dhr_auto_print::config::Document) -> Option<std::path::PathBuf> {
+    doc.versions
+        .iter()
+        .find(|v| v.version == doc.active_version)
+        .and_then(|v| {
+            std::path::Path::new(&v.template)
+                .parent()
+                .map(|p| p.to_path_buf())
+        })
+        .filter(|p| p.is_dir())
 }
 
-/// Tải tài liệu mới bằng script tải và lưu vào thư mục template của version hiện hành
-/// (không ghi đè file có sẵn).
-fn download_document_run(
+#[derive(Serialize)]
+struct DownloadTargetInfo {
+    sku: String,
+    folder: String,
+    /// Đã có file `<mã>_<revision>.xlsx` trong thư mục.
+    exists: bool,
+}
+
+#[derive(Serialize)]
+struct DownloadPlan {
+    document: String,
+    file_name: String,
+    version: String,
+    revision: String,
+    targets: Vec<DownloadTargetInfo>,
+    error: Option<String>,
+}
+
+/// Bản mới nhất, tên file và thư mục của mọi SKU dùng tài liệu (để cảnh báo file trùng).
+fn download_plans(
+    settings: &dhr_auto_print::config::Settings,
+    rows: &[versions::DocVersion],
+    documents: &[String],
+) -> Vec<DownloadPlan> {
+    let states = settings.automation.doc_check.export_columns().states;
+    documents
+        .iter()
+        .map(|document| {
+            let mut plan = DownloadPlan {
+                document: document.clone(),
+                file_name: String::new(),
+                version: String::new(),
+                revision: String::new(),
+                targets: Vec::new(),
+                error: None,
+            };
+            let Some(latest) = versions::latest(rows, document, &states) else {
+                plan.error = Some(tr!(
+                    "{document}: không có trong dữ liệu phiên bản",
+                    "{document}: not in the version data"
+                ));
+                return plan;
+            };
+            plan.file_name = versions::download_name(document, &latest.revision);
+            plan.version = latest.version.clone();
+            plan.revision = latest.revision.clone();
+            let mut missing = Vec::new();
+            for sku in &settings.skus {
+                for doc in sku.documents.iter().filter(|d| d.number == *document) {
+                    match document_folder(doc) {
+                        Some(folder) => plan.targets.push(DownloadTargetInfo {
+                            sku: sku.code.clone(),
+                            exists: folder.join(&plan.file_name).exists(),
+                            folder: folder.to_string_lossy().into_owned(),
+                        }),
+                        None => missing.push(sku.code.clone()),
+                    }
+                }
+            }
+            if !missing.is_empty() {
+                plan.error = Some(tr!(
+                    "{document}: không xác định được thư mục template của version hiện hành (SKU {})",
+                    "{document}: cannot determine the template folder of the active version (SKU {})",
+                    missing.join(", ")
+                ));
+            }
+            plan
+        })
+        .collect()
+}
+
+/// Nhận ngôn ngữ của tên Loại và dịch sang ngôn ngữ còn lại (dịch vụ online).
+#[tauri::command(async)]
+fn translate_text(text: String) -> Result<dhr_auto_print::translate::Translation, String> {
+    dhr_auto_print::translate::translate(&text)
+}
+
+#[tauri::command(async)]
+fn plan_downloads(
+    app: tauri::AppHandle,
+    documents: Vec<String>,
+) -> Result<Vec<DownloadPlan>, String> {
+    let db = database(&app)?;
+    let settings = storage::load(&db)?.settings;
+    let (rows, _) = storage::load_versions(&db, VersionKind::Document)?;
+    Ok(download_plans(&settings, &rows, &documents))
+}
+
+#[derive(Serialize)]
+struct PlacedDocument {
+    sku: String,
+    path: String,
+    skipped: bool,
+    sheets: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct DownloadedDocument {
+    document: String,
+    version: String,
+    revision: String,
+    files: Vec<PlacedDocument>,
+    error: Option<String>,
+}
+
+/// Tải bản mới nhất của các tài liệu bằng script tải (một lượt cho mỗi tài liệu) rồi chép
+/// vào thư mục của mọi SKU dùng tài liệu; file đã có chỉ bị ghi đè khi `overwrite`.
+fn download_documents_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-    sku: String,
-    document: String,
-) -> Result<DownloadedDocument, String> {
+    documents: Vec<String>,
+    overwrite: bool,
+) -> Result<Vec<DownloadedDocument>, String> {
     let _operation = operation(&state)?;
     let db = database(&app)?;
     let settings = storage::load(&db)?.settings;
@@ -650,101 +763,91 @@ fn download_document_run(
             "The document download script is not configured (Settings → Windchill)"
         ));
     }
-    let doc = settings
-        .skus
-        .iter()
-        .find(|s| s.code == sku)
-        .and_then(|s| s.documents.iter().find(|d| d.number == document))
-        .ok_or_else(|| {
-            tr!(
-                "Không tìm thấy tài liệu {document}",
-                "Document {document} not found"
-            )
-        })?;
-    let folder = doc
-        .versions
-        .iter()
-        .find(|v| v.version == doc.active_version)
-        .and_then(|v| {
-            std::path::Path::new(&v.template)
-                .parent()
-                .map(|p| p.to_path_buf())
-        })
-        .filter(|p| p.is_dir())
-        .ok_or_else(|| {
-            tr!(
-                "{document}: không xác định được thư mục template của version hiện hành",
-                "{document}: cannot determine the template folder of the active version"
-            )
-        })?;
     let (rows, _) = storage::load_versions(&db, VersionKind::Document)?;
-    let states = settings.automation.doc_check.export_columns().states;
-    let latest = versions::latest(&rows, &document, &states)
-        .cloned()
-        .ok_or_else(|| {
-            tr!(
-                "{document}: không có trong dữ liệu phiên bản",
-                "{document}: not in the version data"
-            )
-        })?;
-    let _run = state.automation.start("download");
-    // Lưu thẳng vào thư mục template của tài liệu (như Save As), đặt tên theo mã tài liệu,
-    // không ghi đè file có sẵn.
-    let (number, revision) = (document.clone(), latest.revision.clone());
-    let target = runner::DownloadTarget {
-        dir: folder.clone(),
-        place: Some(Box::new(move |dir, name| {
-            let wanted = dir.join(versions::document_file_name(name, &number, &revision));
-            if !wanted.exists() {
-                return wanted;
-            }
-            let stem = wanted
-                .file_stem()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned();
-            let ext = wanted
-                .extension()
-                .map(|e| format!(".{}", e.to_string_lossy()))
-                .unwrap_or_default();
-            runner::unique_path(dir.join(format!("{stem}_{revision}{ext}")))
-        })),
-    };
-    let round = vars(&[
-        ("SKU", &sku),
-        ("Document Number", &document),
-        ("Version", &latest.version),
-        ("Revision", &latest.revision),
-        ("Today", &today_text()),
-    ]);
-    let files = runner::run(&app, script, &[round], target, &state.automation)?;
-    let destination = files.first().cloned().ok_or_else(|| {
-        tr!(
-            "Script không tải về file nào",
-            "The script did not download any file"
-        )
-    })?;
-    if !destination
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
-    {
-        let _ = std::fs::remove_file(&destination);
-        return Err(tr!(
-            "File tải về {} không phải .xlsx nên đã bị xóa; hãy kiểm tra script tải tài liệu",
-            "The downloaded file {} is not .xlsx and was deleted; check the download script",
-            destination
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-        ));
+    let plans = download_plans(&settings, &rows, &documents);
+    let mut results: Vec<DownloadedDocument> = plans
+        .iter()
+        .map(|p| DownloadedDocument {
+            document: p.document.clone(),
+            version: p.version.clone(),
+            revision: p.revision.clone(),
+            files: Vec::new(),
+            error: p.error.clone(),
+        })
+        .collect();
+    let ready: Vec<usize> = (0..plans.len())
+        .filter(|&i| plans[i].error.is_none())
+        .collect();
+    if ready.is_empty() {
+        return Ok(results);
     }
-    let sheets = input::workbook_sheets(&destination)?;
-    Ok(DownloadedDocument {
-        path: destination.to_string_lossy().into_owned(),
-        sheets,
-        revision: latest.revision,
-        version: latest.version,
-    })
+    let today = today_text();
+    let rounds: Vec<Vars> = ready
+        .iter()
+        .map(|&i| {
+            let p = &plans[i];
+            let sku = p
+                .targets
+                .first()
+                .map(|t| t.sku.as_str())
+                .unwrap_or_default();
+            vars(&[
+                ("SKU", sku),
+                ("Document Number", &p.document),
+                ("Số Tài liệu", &p.document),
+                ("Version", &p.version),
+                ("Revision", &p.revision),
+                ("Today", &today),
+            ])
+        })
+        .collect();
+    let temp = temp_dir("dhr-download-")?;
+    let _run = state.automation.start("download");
+    let files = runner::run(
+        &app,
+        script,
+        &rounds,
+        runner::DownloadTarget::folder(temp.path()),
+        &state.automation,
+    )?;
+    for (&i, files) in ready.iter().zip(files) {
+        let plan = &plans[i];
+        let result = &mut results[i];
+        let Some(source) = files.into_iter().find(|f| {
+            f.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("xlsx"))
+        }) else {
+            result.error = Some(tr!(
+                "{}: script không tải về file .xlsx nào",
+                "{}: the script did not download any .xlsx file",
+                plan.document
+            ));
+            continue;
+        };
+        let placed = input::workbook_sheets(&source).and_then(|sheets| {
+            let targets: Vec<(String, std::path::PathBuf)> = plan
+                .targets
+                .iter()
+                .map(|t| (t.sku.clone(), std::path::PathBuf::from(&t.folder)))
+                .collect();
+            versions::place_copies(&source, &plan.file_name, &targets, overwrite).map(|placed| {
+                placed
+                    .into_iter()
+                    .map(|p| PlacedDocument {
+                        sku: p.sku,
+                        path: p.path,
+                        skipped: p.skipped,
+                        sheets: sheets.clone(),
+                    })
+                    .collect()
+            })
+        });
+        match placed {
+            Ok(files) => result.files = files,
+            Err(error) => result.error = Some(format!("{}: {error}", plan.document)),
+        }
+    }
+    Ok(results)
 }
 
 // ---------------------------------------------------------------- Nhật ký hoạt động
@@ -946,28 +1049,35 @@ fn import_versions_file(
 }
 
 #[tauri::command(async)]
-fn download_document(
+fn download_documents(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-    sku: String,
-    document: String,
-) -> Result<DownloadedDocument, String> {
-    let label = format!("{sku} · {document}");
-    let result = download_document_run(app.clone(), state, sku, document);
-    match &result {
-        Ok(d) => log(
-            &app,
-            "download_document",
-            format!("{label} · {} · {}", d.version, d.path),
-            true,
-        ),
-        Err(error) => log(
-            &app,
-            "download_document",
-            format!("{label} · {error}"),
-            false,
-        ),
-    }
+    documents: Vec<String>,
+    overwrite: bool,
+) -> Result<Vec<DownloadedDocument>, String> {
+    let label = documents.join(", ");
+    let result = download_documents_run(app.clone(), state, documents, overwrite);
+    log_result(&app, "download_document", &result, |docs| {
+        let parts: Vec<String> = docs
+            .iter()
+            .map(|d| match &d.error {
+                Some(error) => error.clone(),
+                None => format!(
+                    "{} {} → {}{}",
+                    d.document,
+                    d.version,
+                    d.files
+                        .iter()
+                        .filter(|f| !f.skipped)
+                        .map(|f| f.path.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                    if overwrite { " (overwrite)" } else { "" }
+                ),
+            })
+            .collect();
+        Some(format!("{label} · {}", parts.join(" | ")))
+    });
     result
 }
 
@@ -1115,7 +1225,9 @@ fn main() {
             version_status,
             version_table,
             check_versions,
-            download_document,
+            plan_downloads,
+            translate_text,
+            download_documents,
             log_event,
             query_log,
             import_solution_tables,

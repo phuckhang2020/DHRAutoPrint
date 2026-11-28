@@ -15,6 +15,9 @@ pub struct Settings {
     /// Giá trị tùy chỉnh dùng chung cho mọi SKU (nguồn ánh xạ `custom`).
     #[serde(default)]
     pub custom_values: Vec<CustomValue>,
+    /// Loại của giá trị tùy chỉnh.
+    #[serde(default)]
+    pub custom_categories: Vec<CustomCategory>,
     /// Script tự động hóa Windchill (kiểm tra phiên bản, tải tài liệu).
     #[serde(default)]
     pub automation: Automation,
@@ -42,6 +45,9 @@ pub struct Automation {
     pub export_folder: String,
     /// Cách cập nhật dữ liệu phiên bản.
     pub update: UpdatePolicy,
+    /// Sau khi tải tài liệu: `auto` (rỗng) = tạo version mới làm hiện hành và lưu;
+    /// `manual` = chỉ lưu file vào thư mục SKU.
+    pub download_mode: String,
 }
 
 /// Loại dữ liệu phiên bản.
@@ -141,7 +147,14 @@ pub const STEP_ACTIONS: &[&str] = &[
     "open", "input", "click", "enter", "wait", "download", "delay", "close",
 ];
 /// Biến dùng được trong giá trị của bước.
-pub const SCRIPT_VARIABLES: &[&str] = &["SKU", "Document Number", "Version", "Revision", "Today"];
+pub const SCRIPT_VARIABLES: &[&str] = &[
+    "SKU",
+    "Document Number",
+    "Số Tài liệu",
+    "Version",
+    "Revision",
+    "Today",
+];
 
 impl Step {
     pub fn needs_element(&self) -> bool {
@@ -285,6 +298,12 @@ impl Automation {
         }
         self.download
             .validate(&tr!("tải tài liệu", "document download"), false)?;
+        if !matches!(self.download_mode.as_str(), "" | "auto" | "manual") {
+            return Err(tr!(
+                "Chế độ tải tài liệu không hợp lệ",
+                "Invalid document download mode"
+            ));
+        }
         self.update.validate()
     }
 }
@@ -331,6 +350,19 @@ impl UpdatePolicy {
 pub struct CustomValue {
     pub name: String,
     pub expression: String,
+    /// Id của Loại (`Settings.custom_categories`); rỗng = chưa phân loại.
+    #[serde(default)]
+    pub category: String,
+}
+
+/// Loại (nhóm) do người dùng tạo cho giá trị tùy chỉnh, tên song ngữ.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct CustomCategory {
+    pub id: String,
+    #[serde(default)]
+    pub vi: String,
+    #[serde(default)]
+    pub en: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -535,6 +567,7 @@ pub const KINDS: &[&str] = &[
     "mixing_batch",
     "batch_quantity",
     "sub_batch_quantity",
+    "sub_batch_count",
     "issue_date",
     "manufacturing_date",
     "expiry_date",
@@ -554,6 +587,7 @@ pub const TOKEN_SOURCES: &[(&str, &str)] = &[
     ("Mixing Batch", "mixing_batch"),
     ("Batch Quantity", "batch_quantity"),
     ("Sub-Batch Quantity", "sub_batch_quantity"),
+    ("Sub-Batch Count", "sub_batch_count"),
     ("Issue Date", "issue_date"),
     ("Manufacturing Date", "manufacturing_date"),
     ("Expiry Date", "expiry_date"),
@@ -785,10 +819,20 @@ impl Settings {
 
     /// Giá trị tùy chỉnh có dùng (trực tiếp hoặc lồng) nguồn sub-batch không.
     pub fn custom_needs_sublot(&self, name: &str) -> bool {
-        self.needs_sublot_inner(name, &mut Vec::new())
+        self.custom_uses(name, is_sublot_kind)
     }
 
-    fn needs_sublot_inner(&self, name: &str, stack: &mut Vec<String>) -> bool {
+    /// Giá trị tùy chỉnh (kể cả lồng nhau) có dùng nguồn thỏa `pred` không.
+    pub fn custom_uses(&self, name: &str, pred: fn(&str) -> bool) -> bool {
+        self.custom_uses_inner(name, pred, &mut Vec::new())
+    }
+
+    fn custom_uses_inner(
+        &self,
+        name: &str,
+        pred: fn(&str) -> bool,
+        stack: &mut Vec<String>,
+    ) -> bool {
         let Some(custom) = self.custom(name) else {
             return false;
         };
@@ -801,8 +845,8 @@ impl Settings {
             .iter()
             .any(|part| match part {
                 Part::Token(token) => match token_source(token) {
-                    Some((kind, _)) => is_sublot_kind(kind),
-                    None => self.needs_sublot_inner(token, stack),
+                    Some((kind, _)) => pred(kind),
+                    None => self.custom_uses_inner(token, pred, stack),
                 },
                 Part::Literal(_) => false,
             });
@@ -840,6 +884,18 @@ impl Settings {
     }
 
     fn validate_custom_values(&self) -> Result<(), String> {
+        let mut ids = HashSet::new();
+        for category in &self.custom_categories {
+            if category.id.trim().is_empty() || !ids.insert(category.id.as_str()) {
+                return Err(tr!(
+                    "Mã Loại trống hoặc trùng",
+                    "A category id is empty or duplicated"
+                ));
+            }
+            if category.vi.trim().is_empty() && category.en.trim().is_empty() {
+                return Err(tr!("Loại chưa có tên", "A category has no name"));
+            }
+        }
         let mut names = HashSet::new();
         for custom in &self.custom_values {
             let name = custom.name.trim();
@@ -851,6 +907,12 @@ impl Settings {
                 return Err(tr!(
                     "Tên giá trị tùy chỉnh '{name}' trống, trùng, trùng nguồn mặc định hoặc chứa {{ }}",
                     "Custom value name '{name}' is empty, duplicated, clashes with a built-in source or contains {{ }}"
+                ));
+            }
+            if !custom.category.is_empty() && !ids.contains(custom.category.as_str()) {
+                return Err(tr!(
+                    "Giá trị tùy chỉnh {name}: Loại không tồn tại",
+                    "Custom value {name}: the category does not exist"
                 ));
             }
             let expression = custom.expression.trim();
@@ -1152,6 +1214,7 @@ mod tests {
                 .map(|(name, expression)| CustomValue {
                     name: (*name).into(),
                     expression: (*expression).into(),
+                    ..Default::default()
                 })
                 .collect(),
             skus: vec![Sku {
@@ -1168,6 +1231,25 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn validates_custom_categories() {
+        let mut settings = settings_with(vec![], &[("A", "x")]);
+        settings.custom_values[0].category = "c1".into();
+        assert!(settings.validate_custom_values().is_err());
+        settings.custom_categories = vec![CustomCategory {
+            id: "c1".into(),
+            vi: "Ngày".into(),
+            en: String::new(),
+        }];
+        assert!(settings.validate_custom_values().is_ok());
+        settings
+            .custom_categories
+            .push(settings.custom_categories[0].clone());
+        assert!(settings.validate_custom_values().is_err());
+        let old: CustomValue = serde_json::from_str(r#"{"name":"A","expression":"x"}"#).unwrap();
+        assert_eq!(old.category, "");
     }
 
     #[test]

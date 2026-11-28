@@ -6,7 +6,9 @@ use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::config::{DocumentVersion, PageSetup, Part, Settings, parse_expression, token_source};
+use crate::config::{
+    DocumentVersion, Mapping, PageSetup, Part, Settings, parse_expression, token_source,
+};
 use crate::domain::{Batch, Family, Row, expiration_date, group_rows};
 use crate::solution::format_number;
 use crate::versions::DocVersion;
@@ -18,6 +20,10 @@ pub struct CellWrite {
     pub kind: String,
     pub value: String,
     pub format: String,
+    /// Ngày: giữ định dạng số đã có của ô trong template (chỉ dùng `format` khi ô là
+    /// General/Text, tránh hiện số serial).
+    #[serde(default)]
+    pub keep_format: bool,
     /// Định dạng ô lưu trong cấu hình (áp sau khi ghi giá trị).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<crate::config::CellFormat>,
@@ -322,9 +328,15 @@ impl SourceContext<'_> {
         ),
         "mixing_batch" => Resolved::Text(input_value(first, "Mixing Lot", false)?.to_string()),
         "batch_quantity" => Resolved::Number(number(input_value(first, "Batch quantity", true)?)?),
+        "sub_batch_count" => Resolved::Number(batch.rows.len().to_string()),
         "sub_batch" | "sub_batch_text" | "sub_batch_quantity" => {
             let Some(row) = batch.rows.get(index) else {
-                return Ok(Resolved::Missing);
+                // Sub-batch không có trong input: Sub-Batch (text) ghi N/A, còn lại để trống.
+                return Ok(if kind == "sub_batch_text" {
+                    Resolved::Text(NOT_AVAILABLE.into())
+                } else {
+                    Resolved::Missing
+                });
             };
             match kind {
                 "sub_batch" => {
@@ -362,6 +374,17 @@ impl SourceContext<'_> {
         }
     })
     }
+}
+
+/// Giá trị ghi cho Sub-Batch (text) khi sub-batch không tồn tại.
+const NOT_AVAILABLE: &str = "N/A";
+
+/// Ánh xạ dùng Sub-Batch (text) (trực tiếp hoặc qua giá trị tùy chỉnh): sub-batch
+/// thiếu vẫn được tính để ghi `N/A` thay vì xóa trống ô.
+fn uses_sub_batch_text(settings: &Settings, m: &Mapping) -> bool {
+    m.kind == "sub_batch_text"
+        || (m.kind == "custom"
+            && settings.custom_uses(&m.argument, |kind| kind == "sub_batch_text"))
 }
 
 fn excel_string(text: &str) -> String {
@@ -748,7 +771,10 @@ pub fn prepare(
                     sku_revision,
                 };
                 let (kind, value) = match m.kind.as_str() {
-                    _ if settings.needs_sublot(m) && index >= batch.rows.len() => {
+                    _ if settings.needs_sublot(m)
+                        && index >= batch.rows.len()
+                        && !uses_sub_batch_text(settings, m) =>
+                    {
                         ("clear", String::new())
                     }
                     "custom" => source
@@ -782,12 +808,25 @@ pub fn prepare(
                         }
                     }
                 };
+                // Issue Date theo định dạng của ô trong template, trừ khi ánh xạ đặt
+                // Number format riêng; các ngày khác theo định dạng của Family.
+                let own_format = m
+                    .format
+                    .as_ref()
+                    .map(|f| f.number_format.trim())
+                    .filter(|f| !f.is_empty());
+                let (format, keep_format) = match (m.kind.as_str(), own_format) {
+                    ("issue_date", Some(own)) => (own.to_string(), false),
+                    ("issue_date", None) => (excel_date_format(&family.date_format), true),
+                    _ => (excel_date_format(&family.date_format), false),
+                };
                 writes.push(CellWrite {
                     sheet: m.sheet.clone(),
                     cell: m.cell.clone(),
                     kind: kind.into(),
                     value,
-                    format: excel_date_format(&family.date_format),
+                    format,
+                    keep_format,
                     style: m.format.clone(),
                 });
             }
@@ -907,6 +946,8 @@ mod tests {
                             map("A4", "issue_date", "", None),
                             map("A5", "text", "OK", None),
                             map("A6", "number", "", None),
+                            map("A7", "sub_batch_count", "", None),
+                            map("A8", "custom", "Count", None),
                             map("B1", "sub_batch", "", Some(0)),
                             map("B2", "sub_batch", "", Some(1)),
                             map("B3", "sub_batch", "", Some(2)),
@@ -938,11 +979,13 @@ mod tests {
                 ("Nested", "=IF($C$1=\"A\",{Buffer},{Label})"),
                 ("Dates", "={Issue Date}+1"),
                 ("Rev", "Rev {SKU Revision}"),
+                ("Count", "={Sub-Batch Count}*10"),
             ]
             .into_iter()
             .map(|(name, expression)| crate::config::CustomValue {
                 name: name.into(),
                 expression: expression.into(),
+                ..Default::default()
             })
             .collect(),
             ..Default::default()
@@ -1000,9 +1043,24 @@ mod tests {
         assert_eq!(a6.style.as_ref().and_then(|s| s.font_size), Some(14.0));
         let a4 = plan.jobs[0].writes.iter().find(|w| w.cell == "A4").unwrap();
         assert_eq!(
-            (a4.format.as_str(), a4.style.is_none()),
-            ("yyyy\\/mm\\/dd", true)
+            (a4.format.as_str(), a4.style.is_none(), a4.keep_format),
+            ("yyyy\\/mm\\/dd", true, true)
         );
+        let a1 = plan.jobs[0].writes.iter().find(|w| w.cell == "A1").unwrap();
+        assert!(!a1.keep_format);
+        let mut own = config.clone();
+        own.skus[0].documents[0].versions[0]
+            .mappings
+            .iter_mut()
+            .find(|m| m.cell == "A4")
+            .unwrap()
+            .format = Some(crate::config::CellFormat {
+            number_format: "d-mmm-yy".into(),
+            ..Default::default()
+        });
+        let own = prepare(&own, 1, &batches, today, &versions).unwrap();
+        let a4 = own.jobs[0].writes.iter().find(|w| w.cell == "A4").unwrap();
+        assert_eq!((a4.format.as_str(), a4.keep_format), ("d-mmm-yy", false));
         let value = |cell: &str| {
             let w = plan.jobs[0].writes.iter().find(|w| w.cell == cell).unwrap();
             (w.kind.clone(), w.value.clone())
@@ -1018,11 +1076,13 @@ mod tests {
         assert_eq!(value("C1"), pair("text", "BA"));
         assert_eq!(value("D2"), pair("number", "80"));
         assert_eq!(value("B3"), pair("clear", ""));
-        assert_eq!(value("C3"), pair("clear", ""));
+        assert_eq!(value("C3"), pair("text", "N/A"));
         assert_eq!(value("D3"), pair("clear", ""));
         assert_eq!(value("E1"), pair("formula", "=200*5%"));
         assert_eq!(value("E2"), pair("text", "B/BB \"M01\""));
-        assert_eq!(value("E3"), pair("clear", ""));
+        assert_eq!(value("E3"), pair("text", "B/N/A \"M01\""));
+        assert_eq!(value("A7"), pair("number", "2"));
+        assert_eq!(value("A8"), pair("formula", "=2*10"));
         assert_eq!(
             value("E4"),
             pair("formula", "=IF($C$1=\"A\",(200*5%),\"B/BA \"\"M01\"\"\")")
@@ -1191,6 +1251,7 @@ mod tests {
             custom_values: vec![CustomValue {
                 name: "Mix".into(),
                 expression: "{Line}: {Solution SOL1} + {water sol1}".into(),
+                ..Default::default()
             }],
             solutions: crate::solution::tests::sample(),
             ..Default::default()

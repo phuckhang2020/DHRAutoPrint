@@ -3,6 +3,46 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.3.0] - 2026-11-28
+
+### Tính năng
+
+- Nguồn ánh xạ mới **Sub-Batch Count**: số sub-batch của batch (dùng được làm
+  token `{Sub-Batch Count}`).
+- **Sub-Batch (text)** ghi `N/A` khi sub-batch không có trong dữ liệu (cả ô ánh
+  xạ trực tiếp lẫn giá trị tùy chỉnh dùng token này); các nguồn sub-batch khác
+  vẫn xóa trống ô.
+- **Tải tài liệu** (Quản trị → Windchill): khi kiểm tra trước khi in, mọi tài
+  liệu lệch phiên bản được liệt kê và tick sẵn; script tải chạy một lần cho tất
+  cả, lưu `<mã>_<revision>.xlsx` vào thư mục của mọi SKU dùng tài liệu. Tùy chọn
+  *Tự động* (tạo version mới làm hiện hành, lưu cấu hình, in tiếp) hoặc *Thủ công*
+  (chỉ lưu file); cảnh báo khi file đã có (Tiếp tục ghi đè / Hủy không tải).
+- Biến script `{Số Tài liệu}`.
+- **Issue Date** giữ định dạng ngày đã đặt trong ô của template (ô General/Text
+  vẫn dùng định dạng của family).
+- Giá trị tùy chỉnh có **Loại** do người dùng tạo để nhóm và lọc; đặt tên bằng
+  tiếng Việt hoặc Anh, nút **Dịch** tự nhận ngôn ngữ và điền ngôn ngữ còn lại
+  (Google Translate, sửa được); tên hiển thị theo ngôn ngữ giao diện.
+
+### Giao diện
+
+- SKU & tài liệu: danh sách SKU có ô tìm kiếm và thanh cuộn;
+  danh sách tài liệu chuyển sang cột trái ngay dưới SKU (nút ⚙ để cấu hình, ✓
+  khi đang chọn); cấu hình tài liệu gọn hơn (Document number · Tên công đoạn ·
+  Chọn file trên một hàng; Đang chỉnh sửa · Version hiện hành · Tên version ·
+  Số lượng sub-batch trên một hàng).
+- Giá trị tùy chỉnh: ô tìm kiếm + bộ lọc loại (công thức, text ghép, đang dùng,
+  chưa dùng), thanh cuộn khi tràn; biểu thức xem qua icon info kèm nút sao chép.
+- Dung dịch và Windchill dùng bố cục danh sách mục bên trái, chi tiết bên phải.
+- Hướng dẫn sử dụng trong app được ẩn sau icon info, bấm để xem.
+- Cột danh sách và cột chi tiết ở Quản trị cuộn riêng, vừa khít cửa sổ; danh
+  sách SKU và tài liệu tự chia chiều cao theo màn hình.
+- Giá trị tùy chỉnh: danh sách tự hiện số mục vừa màn hình; bỏ nhãn loại tự động
+  (Công thức Excel / Text ghép) trong chi tiết vì đã có Loại do người dùng tạo.
+- Quản lý phiên bản: bảng SKU / tài liệu có thanh cuộn riêng, giữ dòng tiêu đề.
+- Windchill: mục Kết nối gọn lại (nút **Kết nối**); đổi tên script thành Cập
+  nhật phiên bản SKU / Cập nhật phiên bản tài liệu / Tải tài liệu.
+
 ## [1.2.0] - 2026-11-27
 
 ### Tính năng

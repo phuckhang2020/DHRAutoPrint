@@ -21,7 +21,11 @@ function Set-CellValue($cell, $write) {
         'date' {
             $date = [datetime]::ParseExact([string]$write.value, 'yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
             $null = $cell.GetType().InvokeMember('Value2', [System.Reflection.BindingFlags]::SetProperty, $null, $cell, @($date.ToOADate()))
-            $cell.NumberFormat = [string]$write.format
+            # Issue Date: giữ định dạng ngày có sẵn trong template; ô General/Text thì dùng định dạng Family.
+            $current = [string]$cell.MergeArea.Cells.Item(1, 1).NumberFormat
+            if (-not ($write.keep_format -and $current -and $current -ne 'General' -and $current -ne '@')) {
+                $cell.NumberFormat = [string]$write.format
+            }
         }
         'formula' { $cell.Formula = [string]$write.value }
         'clear' { [void]$cell.ClearContents() }

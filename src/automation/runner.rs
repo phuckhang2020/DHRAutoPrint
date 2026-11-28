@@ -704,14 +704,15 @@ fn run_step(
     Ok(())
 }
 
-/// Chạy script cho từng lượt biến; file tải về được lưu theo `target`. Trả đường dẫn các file.
+/// Chạy script cho từng lượt biến; file tải về được lưu theo `target`. Trả đường dẫn các
+/// file của từng lượt (cùng thứ tự với `rounds`).
 pub fn run(
     app: &AppHandle,
     script: &Script,
     rounds: &[Vars],
     target: DownloadTarget,
     control: &Control,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<Vec<Vec<PathBuf>>, String> {
     let start_url = if script.url.trim().is_empty() {
         script
             .steps
@@ -734,7 +735,7 @@ pub fn run(
         downloads.target = Some(target);
     }
     let window = ensure_window(app, None)?;
-    let mut files = Vec::new();
+    let mut all = Vec::new();
     control.update(|p| {
         p.rounds = rounds.len();
         p.steps = script.steps.len();
@@ -746,6 +747,7 @@ pub fn run(
             p.step = 0;
             p.message = vars.values().cloned().collect::<Vec<_>>().join(" · ");
         });
+        let mut files = Vec::new();
         if !script.url.trim().is_empty() {
             window
                 .navigate(parse_url(&substitute(&script.url, vars))?)
@@ -767,13 +769,14 @@ pub fn run(
                 )
             })?;
         }
+        all.push(files);
     }
     if script.steps.iter().any(|s| s.action == "close") {
         for window in windows(app) {
             let _ = window.close();
         }
     }
-    Ok(files)
+    Ok(all)
 }
 
 /// Tìm thử phần tử và viền đỏ trong cửa sổ Windchill (kể cả popup); trả số phần tử
@@ -809,12 +812,13 @@ mod tests {
         let vars: Vars = [
             ("SKU".to_string(), "SKU1".to_string()),
             ("Today".to_string(), "2026-11-20".to_string()),
+            ("Số Tài liệu".to_string(), "D1".to_string()),
         ]
         .into_iter()
         .collect();
         assert_eq!(
-            substitute("{sku}-{Today} {Document Number}", &vars),
-            "SKU1-2026-11-20 {Document Number}"
+            substitute("{sku}-{Today} {Document Number} {số tài liệu}", &vars),
+            "SKU1-2026-11-20 {Document Number} D1"
         );
     }
 

@@ -68,7 +68,7 @@ pub struct Printer {
     pub is_virtual: bool,
 }
 
-fn powershell() -> Result<Command, String> {
+pub(crate) fn powershell() -> Result<Command, String> {
     let root = std::env::var_os("SystemRoot")
         .ok_or(tr!("Không tìm thấy SystemRoot", "SystemRoot not found"))?;
     let executable = Path::new(&root)

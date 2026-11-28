@@ -78,11 +78,12 @@ mã nguồn cần đóng ứng dụng và build lại.
    | Text / Number | Giá trị cố định nhập ở cột **Giá trị / công thức** |
    | Batch | Cột `Batch Number` |
    | Sub-Batch | `Sub Batch Number` đầy đủ của sub-batch tương ứng |
-   | Sub-Batch (text) | Phần hậu tố của `Sub Batch Number` (vd `BA` từ `B123-BA`) |
+   | Sub-Batch (text) | Phần hậu tố của `Sub Batch Number` (vd `BA` từ `B123-BA`); sub-batch không có trong dữ liệu → `N/A` |
    | Mixing Batch | Cột `Mixing Lot` |
    | Batch Quantity | Cột `Batch quantity` (số) |
    | Sub-Batch Quantity | Cột `Sub Batch Quantity` của sub-batch tương ứng (số) |
-   | Issue Date | Ngày in |
+   | Sub-Batch Count | Số sub-batch của batch (số) |
+   | Issue Date | Ngày in; giữ định dạng ngày có sẵn của ô trong template (ô General/Text dùng định dạng của family; Number format trong Định dạng ô của ánh xạ được ưu tiên) |
    | Manufacturing Date / Expiry Date | Ngày sản xuất (`Planned Date`) / hạn dùng theo family |
    | Formulas | Công thức Excel, bắt đầu bằng `=` |
    | Custom | Giá trị tùy chỉnh (xem bên dưới) |
@@ -110,6 +111,11 @@ mã nguồn cần đóng ứng dụng và build lại.
 
    Lượng dung dịch / lượng nước dùng token `{Solution <dung dịch>}`,
    `{Water <dung dịch>}`; chuyền dùng `{Line}`.
+
+   Mỗi giá trị có thể gán một **Loại** (nhóm) để lọc. Tạo Loại bằng **+ Loại**:
+   nhập tên bằng tiếng Việt hoặc tiếng Anh, bấm **Dịch** để app nhận ngôn ngữ và
+   điền tên còn lại (dùng Google Translate, cần Internet, chỉ gửi tên Loại; sửa
+   lại được). Tên Loại hiển thị theo ngôn ngữ giao diện.
 9. Nhấn **Lưu cấu hình**.
 
 ## Dung dịch & lượng nước
@@ -145,14 +151,14 @@ tính của mọi dung dịch với dữ liệu đang sửa. Thay đổi có hi�
 App tự thao tác Windchill trong một cửa sổ riêng (không cần Power Automate) để
 lấy dữ liệu phiên bản và tải tài liệu mới. Cấu hình ở **Quản trị → Windchill**:
 
-1. **Mở Windchill để đăng nhập:** lần đầu tự đăng nhập SSO trong cửa sổ này;
+1. **Kết nối:** lần đầu tự đăng nhập SSO trong cửa sổ này;
    app nhớ phiên đăng nhập và **không lưu mật khẩu**.
-2. **Hai script kiểm tra phiên bản:** **SKU** (tải danh sách SKU, dùng cho
-   nguồn ánh xạ SKU Revision) và **tài liệu** (tải danh sách tài liệu, dùng kiểm
-   tra phiên bản khi in). Mỗi script: nhập trang bắt đầu, chọn chạy một lần / mỗi
+2. **Cập nhật phiên bản SKU / Cập nhật phiên bản tài liệu:** **SKU** (tải danh
+   sách SKU, dùng cho nguồn ánh xạ SKU Revision) và **tài liệu** (tải danh sách
+   tài liệu, dùng kiểm tra phiên bản khi in). Mỗi script: nhập trang bắt đầu, chọn chạy một lần / mỗi
    SKU / mỗi mã tài liệu, rồi thêm các bước dạng **Nhãn – Element – Loại – Giá
    trị** (vd `SKU – <input …> – Input – {SKU}`, `Search – <button …> – Click`).
-   Nút **Xem các bước / Thu gọn** mở hoặc ẩn bảng bước của từng script. Bước
+   Bước
    cuối **Đóng cửa sổ** (tùy chọn) đóng cửa sổ Windchill khi script chạy xong
    mọi lượt; lỗi giữa chừng thì cửa sổ được giữ để xem. Phiên đăng nhập vẫn được nhớ.
    Script phải có bước **Click tải file** để lấy file export (Excel/CSV). File
@@ -169,10 +175,13 @@ lấy dữ liệu phiên bản và tải tài liệu mới. Cấu hình ở **Qu
 4. **Cột trong file export** (riêng cho từng script kiểm tra): tên cột mã, phiên
    bản, trạng thái và các trạng thái có hiệu lực (mặc định `Number`, `Version`,
    `State`, `Released`).
-5. **Script tải tài liệu mới:** các bước tìm và tải file `.xlsx` của một mã tài
-   liệu, dùng biến `{Document Number}`, `{Version}`, `{Revision}`. File được lưu
-   thẳng vào thư mục template của tài liệu, tên bắt đầu bằng mã tài liệu (vd
-   `<mã>_B.xlsx`), không ghi đè file có sẵn.
+5. **Tải tài liệu:** các bước tìm và tải file `.xlsx` của một mã tài liệu, dùng
+   biến `{Số Tài liệu}` (cùng giá trị với `{Document Number}`), `{Version}`,
+   `{Revision}`. File được lưu thành `<mã>_<revision>.xlsx` vào thư mục template
+   (version hiện hành) của **mọi SKU** dùng tài liệu đó. Tùy chọn **Sau khi tải**:
+   *Tự động* tạo version mới (tên = revision, sao chép worksheet/ánh xạ của version
+   đang dùng), đặt làm hiện hành và lưu cấu hình; *Thủ công* chỉ lưu file, bạn tự
+   chọn file trong cấu hình SKU.
 
 **Cập nhật dữ liệu phiên bản** (Quản trị → Windchill) chọn cách thẻ dữ liệu
 phiên bản ở Tổng quan / Danh sách in hoạt động:
@@ -191,16 +200,17 @@ bản có hiệu lực mới nhất (Version, State), có ô tìm kiếm; tab Do
 có thêm cột **Status**: *Available*, *Yêu cầu cập nhật* (Windchill có revision
 mới hơn version đang dùng) hoặc *Không có dữ liệu*, và bộ lọc theo Status.
 
-Khi **Kiểm tra & xem trước**,
-nếu Windchill có revision mới hơn version đang cấu hình (vd cấu hình `A`,
-Windchill `B.3`), app hỏi *"Tài liệu này đã có phiên bản mới, bạn có muốn cập
-nhật?"*:
+Khi **Kiểm tra & xem trước**, nếu Windchill có revision mới hơn version đang
+cấu hình (vd cấu hình `A`, Windchill `B.3`), app liệt kê mọi tài liệu lệch phiên
+bản (đã tick sẵn):
 
-- **Có:** chạy script tải tài liệu, lưu file vào thư mục template hiện tại
-  (không ghi đè), tạo version mới sao chép cấu hình version cũ và mở Quản trị để
-  bạn kiểm tra, chọn làm version hiện hành rồi lưu.
-- **Không:** app yêu cầu xác nhận *"Bạn chắc chắn muốn sử dụng phiên bản này,
-  hãy đảm bảo phiên bản này sẽ không vi phạm quy trình hiện hành."* trước khi in.
+- **Tải về:** chạy script Tải tài liệu một lần cho mọi tài liệu được tick. Nếu
+  thư mục đã có `<mã>_<revision>.xlsx`, app hỏi **Tiếp tục (ghi đè)** hoặc **Hủy
+  (không tải)** (chế độ Tự động khi đó dùng luôn file đã có). Chế độ Tự động cập
+  nhật cấu hình, lưu và tiếp tục xem trước; chế độ Thủ công dừng để bạn chọn file.
+- Tài liệu **bỏ tick** (hoặc nút **In bằng bản đang cấu hình**): app yêu cầu xác
+  nhận *"Bạn chắc chắn muốn sử dụng phiên bản này, hãy đảm bảo phiên bản này sẽ
+  không vi phạm quy trình hiện hành."* trước khi in.
 
 Mỗi script kiểm tra có thể gồm nhiều bước **Click tải file**; app gộp các file
 export của script đó. Cấu hình cũ chỉ có một script kiểm tra được chuyển thành

@@ -160,18 +160,67 @@ pub fn read_export(path: &Path, columns: &ExportColumns) -> Result<Vec<DocVersio
         })
 }
 
-/// Tên lưu tài liệu mới tải về: giữ tên gốc nếu đã bắt đầu bằng mã tài liệu
-/// (đúng quy tắc tên template), ngược lại `<mã>_<revision>.<đuôi>`.
-pub fn document_file_name(name: &str, document: &str, revision: &str) -> String {
-    let path = Path::new(name);
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    if stem == document || stem.starts_with(&format!("{document}_")) {
-        return name.to_string();
+/// Tên lưu tài liệu mới tải về: `<mã>_<revision>.xlsx` (đúng quy tắc tên template,
+/// dùng để phát hiện file trùng trước khi tải).
+pub fn download_name(document: &str, revision: &str) -> String {
+    let name: String = format!("{document}_{revision}")
+        .chars()
+        .map(|c| {
+            if r#"<>:"/\\|?*"#.contains(c) || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("{name}.xlsx")
+}
+
+/// Kết quả chép một file tải về vào thư mục của một SKU.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PlacedFile {
+    pub sku: String,
+    pub path: String,
+    /// Đã có file và không được ghi đè.
+    pub skipped: bool,
+}
+
+/// Chép `source` vào từng thư mục `(sku, folder)` với tên `name`; file đã có chỉ bị ghi đè
+/// khi `overwrite`. Nhiều SKU dùng chung thư mục thì chỉ chép một lần.
+pub fn place_copies(
+    source: &Path,
+    name: &str,
+    targets: &[(String, std::path::PathBuf)],
+    overwrite: bool,
+) -> Result<Vec<PlacedFile>, String> {
+    let mut done = std::collections::BTreeMap::new();
+    let mut placed = Vec::new();
+    for (sku, folder) in targets {
+        let path = folder.join(name);
+        let skipped = match done.get(&path) {
+            Some(&skipped) => skipped,
+            None => {
+                let skipped = path.exists() && !overwrite;
+                if !skipped {
+                    std::fs::copy(source, &path).map_err(|e| {
+                        tr!(
+                            "Không chép được file vào {}: {e}",
+                            "Could not copy the file to {}: {e}",
+                            path.display()
+                        )
+                    })?;
+                }
+                done.insert(path.clone(), skipped);
+                skipped
+            }
+        };
+        placed.push(PlacedFile {
+            sku: sku.clone(),
+            path: path.to_string_lossy().into_owned(),
+            skipped,
+        });
     }
-    match path.extension() {
-        Some(ext) => format!("{document}_{revision}.{}", ext.to_string_lossy()),
-        None => format!("{document}_{revision}"),
-    }
+    Ok(placed)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,13 +442,33 @@ mod tests {
 
     #[test]
     fn names_downloaded_documents() {
+        assert_eq!(download_name("D1", "B"), "D1_B.xlsx");
+        assert_eq!(download_name("D/1", "B"), "D_1_B.xlsx");
+    }
+
+    #[test]
+    fn copies_download_into_every_sku_folder() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("dl.xlsx");
+        std::fs::write(&source, "new").unwrap();
+        let (a, b) = (temp.path().join("a"), temp.path().join("b"));
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::write(b.join("D1_B.xlsx"), "old").unwrap();
+        let targets = vec![
+            ("S1".to_string(), a.clone()),
+            ("S2".to_string(), b.clone()),
+            ("S3".to_string(), a.clone()),
+        ];
+        let placed = place_copies(&source, "D1_B.xlsx", &targets, false).unwrap();
         assert_eq!(
-            document_file_name("D1_Assembly.xlsx", "D1", "B"),
-            "D1_Assembly.xlsx"
+            placed.iter().map(|p| p.skipped).collect::<Vec<_>>(),
+            [false, true, false]
         );
-        assert_eq!(document_file_name("D1.xlsx", "D1", "B"), "D1.xlsx");
-        assert_eq!(document_file_name("D10_x.xlsx", "D1", "B"), "D1_B.xlsx");
-        assert_eq!(document_file_name("export.XLSX", "D1", "B"), "D1_B.XLSX");
+        assert_eq!(std::fs::read_to_string(a.join("D1_B.xlsx")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(b.join("D1_B.xlsx")).unwrap(), "old");
+        place_copies(&source, "D1_B.xlsx", &targets, true).unwrap();
+        assert_eq!(std::fs::read_to_string(b.join("D1_B.xlsx")).unwrap(), "new");
     }
 
     #[test]
