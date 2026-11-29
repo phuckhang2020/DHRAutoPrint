@@ -33,7 +33,7 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 | `src/versions.rs` | Đọc file export Windchill (xlsx/csv, tự tìm dòng tiêu đề, đoán dấu phân cách), `revision("B.3")="B"`, so sánh revision, `check()` trước khi in. |
 | `src/translate.rs` | `detect` (có dấu tiếng Việt → vi), `translate` gọi Google Translate (`translate_a/single?client=gtx`) qua `net::get_text`; lệnh `translate_text`. Chỉ dùng cho tên Loại giá trị tùy chỉnh. |
 | `src/net.rs` | `download(url, path, timeout)` / `get_text` qua PowerShell `Invoke-WebRequest` (proxy/credential mặc định Windows, URL qua biến môi trường); dùng cho dịch và cập nhật. |
-| `src/update.rs` | Tự cập nhật từ GitHub Releases (`releases/latest`, asset **bắt buộc** tên `DHRAutoPrint-vX.Y.Z-windows-x64.zip` chứa `dhr_auto_print.exe`): `compare_versions`, `parse_release`, `extract_exe`, `replace_exe` (đổi exe đang chạy thành `.old.exe`, chép exe mới), `cleanup` khi khởi động. Lệnh `app_version`, `check_update`, `install_update` (mở lại exe rồi `app.exit`). JS: `renderVersionBadge`/`checkUpdate`/`installUpdate` ở `#version-badge` chân sidebar. |
+| `src/update.rs` | Tự cập nhật từ GitHub Releases (`releases/latest`, asset **bắt buộc** tên `DHRAutoPrint-vX.Y.Z-windows-x64.zip` chứa `dhr_auto_print.exe`): `compare_versions`, `parse_release`, `extract_exe`, `replace_exe` (đổi exe đang chạy thành `.old.exe`, chép exe mới), `cleanup` khi khởi động (trả `true` nếu còn `.old.exe` = vừa cập nhật → `AppState.just_updated`). Lệnh `app_version`, `check_update`, `install_update` (mở lại exe rồi `app.exit`), `whats_new` (`{version, notes, updated}`; `notes` = `release_notes(CHANGELOG, version)`, CHANGELOG nhúng bằng `include_str!` nên phải viết mục `## [x.y.z]` trước khi build). JS: `renderVersionBadge`/`checkUpdate`/`installUpdate` ở `#version-badge` chân sidebar; `whatsNewOnStart` hiện `showWhatsNew` khi `updated` hoặc khác `localStorage["dhr.lastVersion"]`; bấm dòng tên app (`whats-new`) để xem lại; `notesHtml` render Markdown tối giản. |
 | `src/storage.rs` | SQLite: cấu hình JSON + revision chống ghi đè. |
 | `src/i18n.rs` | `tr!("VI", "EN", args)` cho mọi thông báo backend; `set_english`. |
 | `web/app.js`, `web/i18n.js`, `web/index.html` | UI thuần JS (render bằng template string, luôn `e()`/`escapeHtml`), chuỗi giao diện qua `t(key)`; từ điển `[vi, en]` trong `i18n.js`. Hướng dẫn chỉ hiện qua `infoButton(keys)`/`infoText(text, copy)` (popover `#info-pop`), không viết đoạn `help` tĩnh; danh sách cuộn `.scroll-list[data-rows=N]` + `fitLists()`; tab Dung dịch/Windchill dùng `sectionLayout` (`state.solSection`/`windchillSection`). |
@@ -69,6 +69,13 @@ Page Break Preview rồi đếm lại; vẫn ≤ 0 → không đổi header), g�
 kết quả `pages` → `Preview.pages` + `page_warnings` (`jobs::page_count_warnings`:
 sheet sub-batch lệch số trang). In và PDF đều chọn nhóm sheet (`Select-JobSheets`)
 rồi in/xuất một lần cho mỗi tài liệu.
+In 2 mặt: `DocumentVersion.duplex` (`"" | simplex | long | short`, `DUPLEX_MODES`) →
+`PrintJob.duplex`. Có giá trị thì `excel::strip_printer_settings` bỏ `xl/printerSettings/*`
+(DEVMODE riêng của driver mà template lưu) khỏi bản sao; khi đích là máy in, `excel.ps1`
+(`DhrDuplex` qua `Add-Type`, winspool) kiểm tra `DC_DUPLEX` (không hỗ trợ → lỗi ở cả
+Validate), `Set-JobDuplex` đặt DEVMODE theo người dùng (`PRINTER_INFO_9`) trước khi mở
+bản sao ở cả bước chuẩn bị lẫn in, chọn lại `ActivePrinter`, `Restore-Duplex` khôi phục
+trong `finally`. Chưa thử trên máy in 2 mặt thật.
 `page_setup.ps1` chỉ lấy ngắt thủ công (`xlPageBreakManual`) và không đọc khổ
 giấy (Excel trả khổ mặc định của máy in). JS: `parsePageSetup`/`pageSummary`.
 Định dạng ô: `Mapping.format: Option<CellFormat>` → `CellWrite.style` →

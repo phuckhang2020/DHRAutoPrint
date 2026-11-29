@@ -703,7 +703,7 @@ function applyDownloaded(skuCode, number, revision, path, sheets) {
   const doc = state.settings.skus.find((s) => s.code === skuCode)?.documents.find((d) => d.number === number);
   if (!doc) return false;
   const base = doc.versions.find((v) => v.version === doc.active_version);
-  const next = base ? structuredClone(base) : { check_version: false, version_sheet: "", version_cell: "", max_sublots: null, sheets: [], mappings: [] };
+  const next = base ? structuredClone(base) : { check_version: false, version_sheet: "", version_cell: "", max_sublots: null, sheets: [], mappings: [], duplex: "" };
   let name = revision;
   for (let n = 2; doc.versions.some((v) => v.version === name); n++) name = `${revision} (${n})`;
   next.version = name; next.template = path;
@@ -1113,7 +1113,8 @@ function skuDetails() {
       ${v ? field(t("version.sublots"), "version", "max_sublots", v.max_sublots ?? "", { type: "number", min: 1, placeholder: t("version.sublotsPlaceholder") }) : ""}</div>` : `<div class="banner">${e(t("doc.noVersions"))}</div>`;
   const checkBlock = v ? `<div class="form-grid three check-row"><label class="check"><input type="checkbox" data-scope="version" data-field="check_version" ${v.check_version ? "checked" : ""}> <span>${e(t("version.checkVersion"))}${infoButton("version.checkVersionHelp")}</span></label>
       <label class="field">${e(t("version.checkSheet"))}${sheetControl(sheets, 'data-scope="version" data-field="version_sheet"', v.version_sheet, t("version.checkSheet"))}</label>
-      ${field(t("version.checkCell"), "version", "version_cell", v.version_cell, { placeholder: t("version.checkCellPlaceholder") })}</div>` : "";
+      ${field(t("version.checkCell"), "version", "version_cell", v.version_cell, { placeholder: t("version.checkCellPlaceholder") })}</div>
+    <div class="form-grid three"><label class="field"><span>${e(t("version.duplex"))}${infoButton("version.duplexHelp")}</span><select data-scope="version" data-field="duplex">${selectOptions([["", t("version.duplexTemplate")], ["simplex", t("version.duplexSimplex")], ["long", t("version.duplexLong")], ["short", t("version.duplexShort")]], v.duplex || "")}</select></label></div>` : "";
   return `<div class="stack">${skuCard}
     <div class="card"><div class="card-heading"><div><h2>${e(t("doc.title", { number: doc.number }))}${infoButton("doc.text")}</h2></div><div class="actions">${button(t("doc.clone"), "clone-doc", "secondary small")}${button(t("doc.delete"), "delete-doc", "danger small")}</div></div>
       <div class="form-grid three">${field("Document number", "doc", "number", doc.number)}${field(t("doc.name"), "doc", "name", doc.name)}
@@ -1354,7 +1355,69 @@ function renderVersionBadge() {
   else if (u.status === "newer") line = `<span class="update-new">${e(t("upd2.newer", { version: u.info.latest }))}${u.info.notes ? infoText(u.info.notes) : ""}</span>${button(t("upd2.install"), "update-install", "primary small")}`;
   else if (u.status === "error") line = `<button type="button" class="link-button" data-action="update-check" title="${e(u.error)}">${e(t("upd2.failed"))}</button>`;
   else line = `<button type="button" class="link-button" data-action="update-check">${e(t("upd2.latest"))}</button>`;
-  box.innerHTML = `<div class="status-dot ${dot}"></div><div class="version-info"><strong>DHR Auto Print ${e(u.current ? `v${u.current}` : "")}</strong>${line}</div>`;
+  box.innerHTML = `<div class="status-dot ${dot}"></div><div class="version-info"><button type="button" class="version-name" data-action="whats-new" title="${e(t("whatsNew.hint"))}">DHR Auto Print ${e(u.current ? `v${u.current}` : "")}</button>${line}</div>`;
+}
+// Markdown tối giản của mục CHANGELOG: `###`, gạch đầu dòng (dòng nối thụt lề), **đậm**, `code`.
+function notesHtml(markdown) {
+  const inline = (text) => e(text).replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>").replace(/`([^`]+)`/g, "<code>$1</code>");
+  const out = [];
+  let item = null, paragraph = null, inList = false;
+  const flush = () => {
+    if (item !== null) { out.push(`<li>${inline(item)}</li>`); item = null; }
+    if (paragraph !== null) { out.push(`<p>${inline(paragraph)}</p>`); paragraph = null; }
+  };
+  const closeList = () => { flush(); if (inList) { out.push("</ul>"); inList = false; } };
+  for (const raw of String(markdown || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) { flush(); continue; }
+    const heading = line.match(/^#{3,6}\s+(.*)$/);
+    if (heading) { closeList(); out.push(`<h4>${inline(heading[1])}</h4>`); continue; }
+    const bullet = line.match(/^[-*]\s+(.*)$/);
+    if (bullet) { flush(); if (!inList) { out.push("<ul>"); inList = true; } item = bullet[1]; continue; }
+    if (item !== null) item += ` ${line}`;
+    else if (paragraph !== null) paragraph += ` ${line}`;
+    else { closeList(); paragraph = line; }
+  }
+  closeList();
+  return out.join("");
+}
+// Hộp thoại "Có gì mới" của phiên bản đang chạy.
+function showWhatsNew(info) {
+  return new Promise((resolve) => {
+    const node = $("#dialog");
+    if (node.open) { resolve(); return; }
+    $("#dialog-title").textContent = t("whatsNew.title", { version: info.version });
+    $("#dialog-description").textContent = info.notes ? "" : t("whatsNew.empty");
+    $("#dialog-error").textContent = "";
+    $("#dialog-fields").innerHTML = info.notes ? `<div class="notes">${notesHtml(info.notes)}</div>` : "";
+    const actions = node.querySelector(".dialog-actions");
+    const defaults = [...actions.children];
+    defaults.forEach((b) => { b.hidden = true; });
+    const close = document.createElement("button");
+    close.type = "button"; close.className = "button primary"; close.textContent = t("whatsNew.close");
+    close.addEventListener("click", () => node.close());
+    actions.append(close);
+    $("#dialog-form").onsubmit = (event) => event.preventDefault();
+    node.addEventListener("close", () => {
+      close.remove(); defaults.forEach((b) => { b.hidden = false; });
+      $("#dialog-fields").replaceChildren();
+      resolve();
+    }, { once: true });
+    node.showModal();
+    close.focus();
+  });
+}
+async function openWhatsNew() {
+  await showWhatsNew(await invoke("whats_new"));
+}
+// Lần đầu mở phiên bản mới (vừa tự cập nhật, hoặc khác phiên bản đã lưu lần trước): hiện "Có gì mới".
+async function whatsNewOnStart() {
+  const key = "dhr.lastVersion";
+  const info = await invoke("whats_new");
+  let last = null;
+  try { last = localStorage.getItem(key); } catch { /* không có localStorage */ }
+  try { localStorage.setItem(key, info.version); } catch { /* bỏ qua */ }
+  if (info.notes && (info.updated || (last && last !== info.version))) await showWhatsNew(info);
 }
 async function checkUpdate() {
   state.update.status = "checking"; renderVersionBadge();
@@ -1495,6 +1558,7 @@ async function action(name, node) {
     case "windchill-section": state.windchillSection = node.dataset.value; break;
     case "info": showInfo(node); return;
     case "update-check": await checkUpdate(); return;
+    case "whats-new": await openWhatsNew(); return;
     case "update-install": await installUpdate(); return;
     case "copy-text": await copyText(node.dataset.copy); return;
     case "tab-log": state.tab = "log"; loadLog(); break;
@@ -1716,7 +1780,7 @@ async function action(name, node) {
         version = version.trim();
         const doc = selectedDoc();
         if (!version || doc.versions.some((v) => v.version === version)) throw t("dlg.versionInvalid");
-        const next = selectedVersion() ? structuredClone(selectedVersion()) : { template: "", check_version: false, version_sheet: "", version_cell: "", max_sublots: null, sheets: [], mappings: [] };
+        const next = selectedVersion() ? structuredClone(selectedVersion()) : { template: "", check_version: false, version_sheet: "", version_cell: "", max_sublots: null, sheets: [], mappings: [], duplex: "" };
         next.version = version; doc.versions.push(next); state.version = doc.versions.length - 1; markDirty();
       }); return;
     case "clone-sku": {
@@ -2138,4 +2202,5 @@ async function loadSettings() {
 loadSettings();
 invoke?.("app_version").then((v) => { state.update.current = v; renderVersionBadge(); }).catch(() => {});
 checkUpdate();
+whatsNewOnStart().catch((error) => console.error("Có gì mới:", error));
 setInterval(() => { autoUpdateTick().catch((error) => console.error("Tự động cập nhật:", error)); }, 30000);

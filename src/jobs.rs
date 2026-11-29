@@ -133,6 +133,8 @@ pub struct PrintJob {
     pub sheets: Vec<String>,
     pub pages: Vec<SheetPage>,
     pub writes: Vec<CellWrite>,
+    #[serde(default)]
+    pub duplex: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -819,6 +821,7 @@ pub fn prepare(
                 sheets,
                 pages,
                 writes,
+                duplex: v.duplex.clone(),
             });
         }
     }
@@ -1127,6 +1130,7 @@ mod tests {
                 sheets: vec!["Cover".into(), "S1".into(), "S2".into()],
                 pages: Vec::new(),
                 writes: Vec::new(),
+                duplex: String::new(),
             }],
             warnings: Vec::new(),
         };

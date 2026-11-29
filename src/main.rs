@@ -16,6 +16,8 @@ struct AppState {
     busy: AtomicBool,
     preview: Mutex<Option<CachedPreview>>,
     automation: runner::Control,
+    /// Lần mở này ngay sau khi tự cập nhật (còn `.old.exe`): hiện "Có gì mới" một lần.
+    just_updated: AtomicBool,
 }
 
 struct CachedPreview {
@@ -1275,6 +1277,26 @@ fn app_version() -> &'static str {
     dhr_auto_print::update::current_version()
 }
 
+#[derive(Serialize)]
+struct WhatsNew {
+    version: &'static str,
+    notes: String,
+    /// Vừa tự cập nhật xong (chỉ `true` ở lần gọi đầu tiên).
+    updated: bool,
+}
+
+/// Mục CHANGELOG của phiên bản đang chạy cho hộp thoại "Có gì mới".
+#[tauri::command]
+fn whats_new(state: tauri::State<'_, AppState>) -> WhatsNew {
+    use dhr_auto_print::update;
+    let version = update::current_version();
+    WhatsNew {
+        version,
+        notes: update::release_notes(update::CHANGELOG, version).unwrap_or_default(),
+        updated: state.just_updated.swap(false, Ordering::AcqRel),
+    }
+}
+
 #[tauri::command(async)]
 fn check_update() -> Result<dhr_auto_print::update::UpdateInfo, String> {
     dhr_auto_print::update::check()
@@ -1307,7 +1329,11 @@ fn main() {
     tauri::Builder::default()
         .manage(AppState::default())
         .setup(|app| {
-            dhr_auto_print::update::cleanup();
+            if dhr_auto_print::update::cleanup() {
+                app.state::<AppState>()
+                    .just_updated
+                    .store(true, Ordering::Release);
+            }
             log(
                 app.handle(),
                 "app_start",
@@ -1350,7 +1376,8 @@ fn main() {
             solution_preview,
             app_version,
             check_update,
-            install_update
+            install_update,
+            whats_new
         ])
         .run(tauri::generate_context!())
         .expect("Không thể khởi động DHR Auto Print");

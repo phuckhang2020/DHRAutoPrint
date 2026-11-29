@@ -246,6 +246,15 @@ label.field > span { display: inline-flex; align-items: center; }
 /* Phiên bản app ở chân sidebar */
 .version-info { min-width: 0; display: grid; gap: 4px; }
 .version-info .button { justify-self: start; margin-top: 4px; }
+.version-name { border: 0; background: none; padding: 0; font: inherit; font-size: 12px; font-weight: 700; color: inherit; text-align: left; cursor: pointer; }
+.version-name:hover { color: var(--accent); text-decoration: underline; }
+/* Hộp thoại "Có gì mới" (mục CHANGELOG) */
+.notes { display: block; font-size: 13px; line-height: 1.5; }
+.notes h4 { margin: 12px 0 4px; font-size: 13px; }
+.notes h4:first-child { margin-top: 0; }
+.notes ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.notes p { margin: 0 0 6px; }
+.notes code { font-size: 12px; padding: 0 4px; border-radius: 4px; background: var(--surface-alt); }
 .update-new { color: var(--warning) !important; font-weight: 650; display: inline-flex !important; align-items: center; }
 .link-button { border: 0; background: none; padding: 0; color: var(--muted); font-size: 12px; text-align: left; }
 .link-button:hover { color: var(--accent); text-decoration: underline; }

@@ -152,11 +152,30 @@ pub fn replace_exe(exe: &Path, new_exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Xóa exe cũ còn sót lại từ lần cập nhật trước.
-pub fn cleanup() {
-    if let Ok(exe) = std::env::current_exe() {
-        let _ = std::fs::remove_file(old_path(&exe));
-    }
+/// Xóa exe cũ còn sót lại từ lần cập nhật trước. Trả `true` nếu có (= vừa cập nhật).
+pub fn cleanup() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let old = old_path(&exe);
+    let existed = old.exists();
+    let _ = std::fs::remove_file(old);
+    existed
+}
+
+/// CHANGELOG được nhúng vào exe để hiện "Có gì mới" không cần mạng.
+pub const CHANGELOG: &str = include_str!("../CHANGELOG.md");
+
+/// Nội dung mục `## [version]` trong CHANGELOG (không gồm dòng tiêu đề).
+pub fn release_notes(changelog: &str, version: &str) -> Option<String> {
+    let heading = format!("## [{}]", version.trim().trim_start_matches(['v', 'V']));
+    let mut lines = changelog.lines();
+    lines.find(|line| line.trim_start().starts_with(&heading))?;
+    let body: Vec<&str> = lines
+        .take_while(|line| !line.trim_start().starts_with("## ["))
+        .collect();
+    let notes = body.join("\n").trim().to_string();
+    (!notes.is_empty()).then_some(notes)
 }
 
 #[cfg(windows)]
@@ -208,6 +227,20 @@ mod tests {
         let no_zip = r#"{"tag_name":"v9.0.0","assets":[]}"#;
         assert!(!parse_release(no_zip, "1.3.0").unwrap().newer);
         assert!(parse_release("{}", "1.3.0").is_err());
+    }
+
+    #[test]
+    fn reads_release_notes() {
+        let log = "# Changelog\n\n## [Unreleased]\n\n- Next\n\n## [1.4.20] - x\n\n- Twenty\n\n## [1.4.2] - 2026-11-29\n\n### Thêm\n\n- **A** `b`\n  tiếp\n\n## [1.4.1] - x\n\n- Old\n\n## [1.0.0]\n";
+        assert_eq!(
+            release_notes(log, "1.4.2").as_deref(),
+            Some("### Thêm\n\n- **A** `b`\n  tiếp")
+        );
+        assert_eq!(release_notes(log, "v1.4.20").as_deref(), Some("- Twenty"));
+        assert_eq!(release_notes(log, "1.4.1").as_deref(), Some("- Old"));
+        assert_eq!(release_notes(log, "1.0.0"), None);
+        assert_eq!(release_notes(log, "2.0.0"), None);
+        assert!(release_notes(CHANGELOG, "1.4.2").is_some());
     }
 
     #[test]

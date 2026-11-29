@@ -390,7 +390,12 @@ pub struct DocumentVersion {
     pub max_sublots: Option<usize>,
     pub sheets: Vec<PrintSheet>,
     pub mappings: Vec<Mapping>,
+    /// In 2 mặt: "" (theo template/máy in) | "simplex" | "long" | "short".
+    #[serde(default)]
+    pub duplex: String,
 }
+
+pub const DUPLEX_MODES: &[&str] = &["simplex", "long", "short"];
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PrintSheet {
@@ -1022,6 +1027,16 @@ impl Settings {
                             doc.number
                         ));
                     }
+                    if !version.duplex.is_empty()
+                        && !DUPLEX_MODES.contains(&version.duplex.as_str())
+                    {
+                        return Err(tr!(
+                            "{}: chế độ in 2 mặt không hợp lệ ({})",
+                            "{}: invalid duplex mode ({})",
+                            doc.number,
+                            version.duplex
+                        ));
+                    }
                     if version.max_sublots == Some(0) {
                         return Err(tr!(
                             "{}: số lượng sub-batch phải lớn hơn 0",
@@ -1551,6 +1566,35 @@ mod tests {
             ..Default::default()
         });
         assert!(settings.validate_draft().is_err());
+    }
+
+    #[test]
+    fn validates_duplex_mode() {
+        let with = |duplex: &str| {
+            let mut settings = Settings::default();
+            settings.skus.push(Sku {
+                code: "SKU".into(),
+                documents: vec![Document {
+                    number: "D1".into(),
+                    versions: vec![DocumentVersion {
+                        duplex: duplex.into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            settings.validate_draft()
+        };
+        for ok in ["", "simplex", "long", "short"] {
+            assert!(with(ok).is_ok(), "{ok}");
+        }
+        assert!(with("both").is_err());
+        let old: DocumentVersion = serde_json::from_str(
+            r#"{"version":"A","template":"","check_version":false,"version_sheet":"","version_cell":"","max_sublots":null,"sheets":[],"mappings":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(old.duplex, "");
     }
 
     #[test]

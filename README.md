@@ -65,6 +65,12 @@ mã nguồn cần đóng ứng dụng và build lại.
    từ template hoặc từ một bản đã chỉnh tay (không đọc khổ giấy); có thể đọc
    luôn định dạng của các ô ánh xạ (font, cỡ chữ, đậm/nghiêng/gạch chân, màu
    chữ, number format, căn lề, xuống dòng).
+   **In 2 mặt** (theo version tài liệu): *Theo template / máy in*, *1 mặt*,
+   *2 mặt – lật cạnh dài* hoặc *2 mặt – lật cạnh ngắn*. Khác với việc chọn in
+   2 mặt rồi lưu trong template (chỉ đúng với máy in đã chọn lúc lưu), thiết
+   lập này áp lên mọi máy in: khi in, ứng dụng đặt tạm thiết lập máy in của
+   người dùng Windows và khôi phục sau khi in. Máy in không hỗ trợ 2 mặt bị báo
+   lỗi ở bước Xem trước. Không ảnh hưởng Xuất PDF.
 6. **Ánh xạ:** mỗi dòng là một ô (`A1`) hoặc một vùng ô (`A1:D3`) cần điền,
    gồm worksheet, ô/vùng, nguồn dữ liệu và giá trị (nếu có). Mọi ô trong vùng
    nhận cùng giá trị; công thức được điền như kéo fill trong Excel (tham chiếu
@@ -224,6 +230,9 @@ bản mới thì bấm **Cập nhật**: app tải bản phát hành, thay file 
 đóng rồi mở lại; cấu hình và dữ liệu giữ nguyên. Hãy lưu cấu hình trước khi cập
 nhật. App cần nằm trong thư mục có quyền ghi (vd Desktop, Documents — không phải
 Program Files).
+
+Lần đầu mở bản mới, app hiện hộp thoại **Có gì mới** tóm tắt thay đổi của phiên
+bản đó. Muốn xem lại thì bấm vào dòng `DHR Auto Print vX.Y.Z` ở chân thanh bên trái.
 
 ## Nhật ký hoạt động
 

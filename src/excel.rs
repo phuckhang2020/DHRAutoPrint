@@ -352,6 +352,9 @@ pub(crate) fn execute_in_dir(
             ));
         }
         check_workbook(&destination).map_err(|e| format!("{}: {e}", job.document))?;
+        if !job.duplex.is_empty() {
+            strip_printer_settings(&destination).map_err(|e| format!("{}: {e}", job.document))?;
+        }
         jobs.push(ExcelJob {
             job,
             copy: destination
@@ -423,4 +426,143 @@ fn merged_targets(plan: &Plan, folder: &str) -> Result<Vec<crate::pdf::MergedFil
         ));
     }
     Ok(files)
+}
+
+/// Bỏ thiết lập máy in (DEVMODE) Excel lưu trong workbook để Excel dùng DEVMODE của máy in
+/// đang chọn — nếu không, lựa chọn 1/2 mặt lưu trong template ghi đè cấu hình.
+fn strip_printer_settings(path: &Path) -> Result<(), String> {
+    use std::io::Read;
+    let bad = |e: String| {
+        tr!(
+            "không xoá được thiết lập máy in trong bản sao: {e}",
+            "could not remove the printer settings from the copy: {e}"
+        )
+    };
+    let file = std::fs::File::open(path).map_err(|e| bad(e.to_string()))?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| bad(e.to_string()))?;
+    if !archive
+        .file_names()
+        .any(|name| name.is_ok_and(|name| is_printer_settings(&name)))
+    {
+        return Ok(());
+    }
+    let temp = path.with_extension("strip");
+    let mut writer =
+        zip::ZipWriter::new(std::fs::File::create(&temp).map_err(|e| bad(e.to_string()))?);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).map_err(|e| bad(e.to_string()))?;
+        let name = entry.name().map_err(|e| bad(e.to_string()))?.to_string();
+        if is_printer_settings(&name) {
+            continue;
+        }
+        let mut body = Vec::new();
+        entry
+            .read_to_end(&mut body)
+            .map_err(|e| bad(e.to_string()))?;
+        if name.starts_with("xl/worksheets/_rels/") && name.ends_with(".rels") {
+            body = drop_printer_relationships(&String::from_utf8_lossy(&body)).into_bytes();
+        } else if name.starts_with("xl/worksheets/") && name.ends_with(".xml") {
+            body = drop_page_setup_rid(&String::from_utf8_lossy(&body)).into_bytes();
+        }
+        writer
+            .start_file(name, options)
+            .map_err(|e| bad(e.to_string()))?;
+        writer.write_all(&body).map_err(|e| bad(e.to_string()))?;
+    }
+    writer.finish().map_err(|e| bad(e.to_string()))?;
+    drop(archive);
+    std::fs::rename(&temp, path).map_err(|e| bad(e.to_string()))
+}
+
+fn is_printer_settings(name: &str) -> bool {
+    name.starts_with("xl/printerSettings/")
+}
+
+fn drop_printer_relationships(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = rest.find("<Relationship ") {
+        out.push_str(&rest[..start]);
+        let Some(len) = rest[start..].find('>') else {
+            break;
+        };
+        let element = &rest[start..start + len + 1];
+        if !element.contains("/printerSettings\"") {
+            out.push_str(element);
+        }
+        rest = &rest[start + len + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn drop_page_setup_rid(xml: &str) -> String {
+    let Some(start) = xml.find("<pageSetup") else {
+        return xml.to_string();
+    };
+    let Some(len) = xml[start..].find('>') else {
+        return xml.to_string();
+    };
+    let element = &xml[start..start + len];
+    let Some(id) = element.find(" r:id=\"") else {
+        return xml.to_string();
+    };
+    let Some(close) = element[id + 7..].find('"') else {
+        return xml.to_string();
+    };
+    let cut = start + id;
+    format!("{}{}", &xml[..cut], &xml[cut + 7 + close + 1..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strips_printer_settings_from_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("book.xlsx");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let files = [
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet><sheetData/><pageSetup paperSize="9" r:id="rId2" orientation="portrait"/></worksheet>"#,
+            ),
+            (
+                "xl/worksheets/_rels/sheet1.xml.rels",
+                r#"<Relationships><Relationship Id="rId1" Type="http://x/drawing" Target="../drawings/drawing1.xml"/><Relationship Id="rId2" Type="http://x/printerSettings" Target="../printerSettings/printerSettings1.bin"/></Relationships>"#,
+            ),
+            ("xl/printerSettings/printerSettings1.bin", "DEVMODE"),
+        ];
+        for (name, body) in files {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        strip_printer_settings(&path).unwrap();
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        assert!(
+            !archive
+                .file_names()
+                .any(|name| is_printer_settings(&name.unwrap()))
+        );
+        let read = |archive: &mut zip::ZipArchive<std::fs::File>, name: &str| {
+            let mut text = String::new();
+            std::io::Read::read_to_string(&mut archive.by_name(name).unwrap(), &mut text).unwrap();
+            text
+        };
+        assert_eq!(
+            read(&mut archive, "xl/worksheets/sheet1.xml"),
+            r#"<worksheet><sheetData/><pageSetup paperSize="9" orientation="portrait"/></worksheet>"#
+        );
+        assert_eq!(
+            read(&mut archive, "xl/worksheets/_rels/sheet1.xml.rels"),
+            r#"<Relationships><Relationship Id="rId1" Type="http://x/drawing" Target="../drawings/drawing1.xml"/></Relationships>"#
+        );
+        // Không có printerSettings thì giữ nguyên file.
+        strip_printer_settings(&path).unwrap();
+    }
 }

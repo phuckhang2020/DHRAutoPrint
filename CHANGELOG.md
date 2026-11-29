@@ -3,6 +3,18 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.4.3] - 2026-11-29
+
+### Thêm
+
+- Thiết lập **In 2 mặt** cho từng version tài liệu (1 mặt, 2 mặt lật cạnh dài,
+  2 mặt lật cạnh ngắn), áp lên mọi máy in mà không phụ thuộc thiết lập máy in
+  lưu trong template; thiết lập máy in của Windows được khôi phục sau khi in.
+  Máy in không hỗ trợ 2 mặt được báo ở bước Xem trước.
+- Hộp thoại **Có gì mới** hiện một lần khi mở phiên bản mới (sau khi cập nhật),
+  tóm tắt các thay đổi; bấm vào dòng tên app và phiên bản ở chân thanh bên trái
+  để xem lại.
+
 ## [1.4.2] - 2026-11-29
 
 ### Thêm

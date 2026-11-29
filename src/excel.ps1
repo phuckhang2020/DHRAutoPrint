@@ -194,6 +194,128 @@ function Set-PageNumbers($book, $job) {
         if ($communication) { $excel.PrintCommunication = $true }
     }
 }
+# In 2 mặt: đổi DEVMODE mặc định theo người dùng của máy in (PRINTER_INFO_9, không cần quyền
+# admin, không đổi cấu hình máy in dùng chung) rồi khôi phục khi kết thúc.
+$duplexSource = @'
+using System;
+using System.Runtime.InteropServices;
+public static class DhrDuplex {
+    [StructLayout(LayoutKind.Sequential)]
+    struct PrinterDefaults { public IntPtr Datatype; public IntPtr DevMode; public int Access; }
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool OpenPrinterW(string name, out IntPtr handle, ref PrinterDefaults defaults);
+    [DllImport("winspool.drv", SetLastError = true)]
+    static extern bool ClosePrinter(IntPtr handle);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool GetPrinterW(IntPtr handle, int level, IntPtr buffer, int size, out int needed);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool SetPrinterW(IntPtr handle, int level, IntPtr buffer, int command);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern int DocumentPropertiesW(IntPtr hwnd, IntPtr handle, string name, IntPtr output, IntPtr input, int mode);
+    [DllImport("winspool.drv", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern int DeviceCapabilitiesW(string device, string port, short capability, IntPtr output, IntPtr devMode);
+    const int DM_OUT_BUFFER = 2, DM_IN_BUFFER = 8, DM_DUPLEX = 0x1000, OFFSET_FIELDS = 72, OFFSET_DUPLEX = 94;
+
+    static IntPtr Open(string name) {
+        var defaults = new PrinterDefaults { Access = 8 };
+        IntPtr handle;
+        if (!OpenPrinterW(name, out handle, ref defaults)) throw new System.ComponentModel.Win32Exception();
+        return handle;
+    }
+    public static bool Supports(string name, string port) {
+        return DeviceCapabilitiesW(name, port, 7, IntPtr.Zero, IntPtr.Zero) == 1;
+    }
+    // DEVMODE theo người dùng hiện tại (null = chưa có, đang dùng mặc định của máy in).
+    public static byte[] Current(string name) {
+        IntPtr handle = Open(name);
+        try {
+            int needed;
+            GetPrinterW(handle, 9, IntPtr.Zero, 0, out needed);
+            if (needed <= 0) return null;
+            IntPtr buffer = Marshal.AllocHGlobal(needed);
+            try {
+                if (!GetPrinterW(handle, 9, buffer, needed, out needed)) throw new System.ComponentModel.Win32Exception();
+                IntPtr devMode = Marshal.ReadIntPtr(buffer);
+                if (devMode == IntPtr.Zero) return null;
+                int size = (ushort)Marshal.ReadInt16(devMode, 68) + (ushort)Marshal.ReadInt16(devMode, 70);
+                var bytes = new byte[size];
+                Marshal.Copy(devMode, bytes, 0, size);
+                return bytes;
+            } finally { Marshal.FreeHGlobal(buffer); }
+        } finally { ClosePrinter(handle); }
+    }
+    public static void Restore(string name, byte[] devMode) {
+        IntPtr handle = Open(name);
+        IntPtr data = IntPtr.Zero;
+        IntPtr info = Marshal.AllocHGlobal(IntPtr.Size);
+        try {
+            if (devMode != null) {
+                data = Marshal.AllocHGlobal(devMode.Length);
+                Marshal.Copy(devMode, 0, data, devMode.Length);
+            }
+            Marshal.WriteIntPtr(info, data);
+            if (!SetPrinterW(handle, 9, info, 0)) throw new System.ComponentModel.Win32Exception();
+        } finally {
+            Marshal.FreeHGlobal(info);
+            if (data != IntPtr.Zero) Marshal.FreeHGlobal(data);
+            ClosePrinter(handle);
+        }
+    }
+    // mode: 1 = 1 mặt, 2 = lật cạnh dài, 3 = lật cạnh ngắn.
+    public static void Set(string name, short mode) {
+        IntPtr handle = Open(name);
+        try {
+            int size = DocumentPropertiesW(IntPtr.Zero, handle, name, IntPtr.Zero, IntPtr.Zero, 0);
+            if (size <= 0) throw new System.ComponentModel.Win32Exception();
+            IntPtr devMode = Marshal.AllocHGlobal(size);
+            IntPtr info = Marshal.AllocHGlobal(IntPtr.Size);
+            try {
+                if (DocumentPropertiesW(IntPtr.Zero, handle, name, devMode, IntPtr.Zero, DM_OUT_BUFFER) < 0) throw new System.ComponentModel.Win32Exception();
+                Marshal.WriteInt32(devMode, OFFSET_FIELDS, Marshal.ReadInt32(devMode, OFFSET_FIELDS) | DM_DUPLEX);
+                Marshal.WriteInt16(devMode, OFFSET_DUPLEX, mode);
+                if (DocumentPropertiesW(IntPtr.Zero, handle, name, devMode, devMode, DM_IN_BUFFER | DM_OUT_BUFFER) < 0) throw new System.ComponentModel.Win32Exception();
+                if (mode != 1 && Marshal.ReadInt16(devMode, OFFSET_DUPLEX) != mode) throw new InvalidOperationException("driver rejected duplex mode " + mode);
+                Marshal.WriteIntPtr(info, devMode);
+                if (!SetPrinterW(handle, 9, info, 0)) throw new System.ComponentModel.Win32Exception();
+            } finally {
+                Marshal.FreeHGlobal(info);
+                Marshal.FreeHGlobal(devMode);
+            }
+        } finally { ClosePrinter(handle); }
+    }
+}
+'@
+$script:duplexPrinter = ''
+$script:duplexSaved = $false
+$script:duplexOriginal = $null
+$script:duplexCurrent = ''
+function Get-DuplexCode([string]$duplex) {
+    switch ($duplex) { 'simplex' { return [int16]1 } 'long' { return [int16]2 } 'short' { return [int16]3 } }
+    return $null
+}
+# Đặt chế độ 1/2 mặt của tài liệu lên máy in trước khi mở bản sao (bản sao đã bỏ thiết lập
+# máy in riêng nên Excel lấy DEVMODE của máy in).
+function Set-JobDuplex($job) {
+    $code = Get-DuplexCode ([string]$job.duplex)
+    if ([string]::IsNullOrEmpty($script:duplexPrinter) -or $null -eq $code -or $script:duplexCurrent -eq [string]$job.duplex) { return }
+    try {
+        if (-not $script:duplexSaved) {
+            $script:duplexOriginal = [DhrDuplex]::Current($script:duplexPrinter)
+            $script:duplexSaved = $true
+        }
+        [DhrDuplex]::Set($script:duplexPrinter, $code)
+    } catch {
+        throw (T "Không đặt được chế độ in 2 mặt cho máy in '$($script:duplexPrinter)': $($_.Exception.Message)" "Could not set duplex printing on printer '$($script:duplexPrinter)': $($_.Exception.Message)")
+    }
+    $script:duplexCurrent = [string]$job.duplex
+    # Chọn lại máy in để Excel đọc lại DEVMODE vừa đặt.
+    $excel.ActivePrinter = $result.printer
+}
+function Restore-Duplex {
+    if (-not $script:duplexSaved) { return }
+    $script:duplexSaved = $false
+    [DhrDuplex]::Restore($script:duplexPrinter, $script:duplexOriginal)
+}
 # Chọn nhóm các sheet được in của tài liệu để in/xuất PDF một lần.
 function Select-JobSheets($book, $job) {
     $first = $true
@@ -260,6 +382,13 @@ try {
         if ($request.mode -eq 'print' -and -not $result.printer_supported) {
             throw $result.printer_warning
         }
+        if ($result.printer_supported -and @($request.jobs | Where-Object { -not [string]::IsNullOrEmpty([string]$_.duplex) }).Count) {
+            Add-Type -TypeDefinition $duplexSource
+            $script:duplexPrinter = [string]$printer[0].Name
+            if (@($request.jobs | Where-Object { @('long', 'short') -contains [string]$_.duplex }).Count -and -not [DhrDuplex]::Supports($script:duplexPrinter, $port)) {
+                throw (T "Máy in '$($script:duplexPrinter)' không hỗ trợ in 2 mặt. Hãy chọn máy in khác hoặc đổi thiết lập In 2 mặt của tài liệu." "Printer '$($script:duplexPrinter)' does not support duplex printing. Choose another printer or change the document's Duplex setting.")
+            }
+        }
     }
     $pdfFiles = @{}
     if ($request.mode -eq 'pdf') {
@@ -286,6 +415,7 @@ try {
     }
     foreach ($job in $request.jobs) {
         $result.current = "$($job.batch) / $($job.document)"
+        Set-JobDuplex $job
         $book = $excel.Workbooks.Open([string]$job.copy, 0, $false)
         if ($job.check_version) {
             $cell = $book.Worksheets.Item([string]$job.version_sheet).Range([string]$job.version_cell).MergeArea.Cells.Item(1, 1)
@@ -338,6 +468,7 @@ try {
         $result.phase = 'print'
         foreach ($job in $request.jobs) {
             $result.current = "$($job.batch) / $($job.document) / " + (T 'mở bản sao' 'opening copy')
+            Set-JobDuplex $job
             $book = $excel.Workbooks.Open([string]$job.copy, 0, $true)
             # In mọi sheet của tài liệu trong một lệnh in, giống Xuất PDF.
             $result.current = "$($job.batch) / $($job.document)"
@@ -369,6 +500,7 @@ try {
     if ($null -ne $book) {
         try { [void]$book.Close($false) } catch { $result.ok = $false; $result.error += (T " Lỗi đóng workbook: " " Error closing workbook: ") + $_.Exception.Message }
     }
+    try { Restore-Duplex } catch { $result.ok = $false; $result.error += (T " Lỗi khôi phục thiết lập máy in: " " Error restoring the printer settings: ") + $_.Exception.Message }
     if ($null -ne $excel) {
         try { [void]$excel.Quit() } catch { $result.ok = $false; $result.error += (T " Lỗi đóng Excel: " " Error closing Excel: ") + $_.Exception.Message }
     }
