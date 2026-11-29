@@ -7,6 +7,7 @@ pub mod i18n;
 pub mod input;
 pub mod jobs;
 pub mod net;
+pub mod pdf;
 pub mod solution;
 pub mod storage;
 pub mod translate;

@@ -141,6 +141,13 @@ const strings = {
   "queue.confirmText": ["Gửi {count} tài liệu đến {printer}? Ứng dụng không tự động in lại khi xảy ra lỗi.", "Send {count} documents to {printer}? The app does not reprint automatically after an error."],
   "queue.printStarted": ["Nếu lệnh in đã bắt đầu, kiểm tra hàng đợi trước khi in lại.", "If printing had started, check the queue before printing again."],
   "queue.pdfDone": ["Đã xuất {count} file PDF.", "Exported {count} PDF files."],
+  "queue.pdfMerge": ["Gộp 1 file", "Merge into one file"],
+  "queue.pdfMergeHelp": ["Mỗi batch thành một file PDF tên <batch>_<SKU>.pdf, gồm các tài liệu được chọn theo thứ tự trong bảng; số trang của từng tài liệu giữ nguyên. Không ghi đè file đã có.", "Each batch becomes one PDF named <batch>_<SKU>.pdf containing the selected documents in table order; each document keeps its own page numbers. Existing files are never overwritten."],
+  "queue.printAfterPdfTitle": ["In ra máy in thật", "Print on a real printer"],
+  "queue.printAfterPdfHelp": ["Nếu file PDF vừa xuất đã đúng, chọn máy in rồi in ngay các tài liệu đang được chọn, không cần kiểm tra lại. Dữ liệu được ghi lại từ template giống hệt bản PDF.", "If the exported PDF looks right, choose a printer and print the selected documents right away without checking again. The data is written from the template exactly as in the PDF."],
+  "queue.pdfPrinter": ["Máy in", "Printer"],
+  "queue.printAfterPdf": ["In ra máy in…", "Print…"],
+  "queue.pdfPrinterVirtual": ["Máy in ảo cần hộp thoại lưu file nên không in tự động được; hãy chọn máy in vật lý.", "This virtual printer needs a save dialog and cannot print automatically; choose a physical printer."],
 
   // Quản trị
   "admin.kicker": ["Thiết lập", "Configuration"],
@@ -215,6 +222,8 @@ const strings = {
   "log.preview": ["Kiểm tra & xem trước", "Check & preview"],
   "log.print": ["In", "Print"],
   "log.export_pdf": ["Xuất PDF", "PDF export"],
+  "log.export_pdf_merged": ["Xuất PDF gộp theo batch", "Merged PDF export by batch"],
+  "log.print_after_pdf": ["In sau khi xuất PDF", "Print after PDF export"],
   "log.update_versions": ["Cập nhật dữ liệu phiên bản", "Version data update"],
   "log.import_versions": ["Nạp file export", "Export file import"],
   "log.import_solutions": ["Nhập bảng dung dịch", "Solution tables import"],

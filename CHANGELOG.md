@@ -3,6 +3,15 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.4.2] - 2026-11-29
+
+### Thêm
+
+- Xuất PDF thành công thì có thể **In ra máy in thật** ngay từ cùng bản xem
+  trước (chọn máy in vật lý), không cần Kiểm tra & xem trước lại.
+- Tuỳ chọn **Gộp 1 file** khi xuất PDF: mỗi batch thành một file
+  `<Batch>_<SKU>.pdf` chứa các tài liệu được chọn theo thứ tự trong bảng.
+
 ## [1.4.1] - 2026-11-29
 
 ### Thay đổi

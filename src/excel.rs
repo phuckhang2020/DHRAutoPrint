@@ -43,10 +43,12 @@ pub enum Target {
 pub enum Mode<'a> {
     /// Ghi dữ liệu vào bản sao và kiểm tra, không in.
     Validate,
-    /// Gửi lệnh in; máy in phải trùng với lúc xem trước.
-    Print { expected_printer: &'a str },
-    /// Xuất mỗi tài liệu thành một file PDF trong thư mục.
-    Pdf { folder: &'a str },
+    /// Gửi lệnh in; máy in phải trùng với lúc xem trước (`None`: in sau khi đã xuất PDF,
+    /// máy in mới được chọn và vẫn phải là máy in vật lý).
+    Print { expected_printer: Option<&'a str> },
+    /// Xuất mỗi tài liệu thành một file PDF trong thư mục; `merge` gộp mỗi batch thành
+    /// một file `<batch>_<SKU>.pdf`.
+    Pdf { folder: &'a str, merge: bool },
 }
 
 #[derive(Serialize)]
@@ -57,6 +59,7 @@ struct ExcelRequest<'a> {
     printer_name: &'a str,
     expected_printer: &'a str,
     pdf_folder: &'a str,
+    pdf_merge: bool,
     jobs: Vec<ExcelJob<'a>>,
 }
 
@@ -311,10 +314,10 @@ pub(crate) fn execute_in_dir(
     mode: Mode,
     directory: &Path,
 ) -> Result<ExcelResult, String> {
-    let (mode, expected_printer, pdf_folder) = match mode {
-        Mode::Validate => ("validate", "", ""),
-        Mode::Print { expected_printer } => ("print", expected_printer, ""),
-        Mode::Pdf { folder } => ("pdf", "", folder),
+    let (mode, expected_printer, pdf_folder, pdf_merge) = match mode {
+        Mode::Validate => ("validate", "", "", false),
+        Mode::Print { expected_printer } => ("print", expected_printer.unwrap_or(""), "", false),
+        Mode::Pdf { folder, merge } => ("pdf", "", folder, merge),
     };
     let (target, printer_name) = match target {
         Target::Printer { name } => ("printer", name.as_str()),
@@ -326,6 +329,11 @@ pub(crate) fn execute_in_dir(
             "The print destination does not match the preview"
         ));
     }
+    let merged = if pdf_merge {
+        merged_targets(plan, pdf_folder)?
+    } else {
+        Vec::new()
+    };
     let mut jobs = Vec::new();
     for (index, job) in plan.jobs.iter().enumerate() {
         let destination = directory.join(format!("{index}.xlsx"));
@@ -359,6 +367,7 @@ pub(crate) fn execute_in_dir(
         printer_name,
         expected_printer,
         pdf_folder,
+        pdf_merge,
         jobs,
     };
     let output = run_script(
@@ -374,5 +383,44 @@ pub(crate) fn execute_in_dir(
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    serde_json::from_slice(&output.stdout).map_err(|e| tr!("Kết quả Excel không hợp lệ: {e}. Nếu đã gửi lệnh in, kiểm tra hàng đợi trước khi in lại. Chi tiết: {}", "Invalid Excel result: {e}. If printing had started, check the queue before printing again. Details: {}", String::from_utf8_lossy(&output.stderr)))
+    let mut result: ExcelResult = serde_json::from_slice(&output.stdout).map_err(|e| tr!("Kết quả Excel không hợp lệ: {e}. Nếu đã gửi lệnh in, kiểm tra hàng đợi trước khi in lại. Chi tiết: {}", "Invalid Excel result: {e}. If printing had started, check the queue before printing again. Details: {}", String::from_utf8_lossy(&output.stderr)))?;
+    if pdf_merge && result.ok {
+        result.sent.clear();
+        for file in &merged {
+            let inputs: Vec<_> = file
+                .jobs
+                .iter()
+                .map(|index| directory.join(format!("{index}.pdf")))
+                .collect();
+            if let Err(error) = crate::pdf::merge(&inputs, &file.path) {
+                result.ok = false;
+                result.current = file.path.display().to_string();
+                result.error = error;
+                break;
+            }
+            result.sent.push(file.path.display().to_string());
+        }
+    }
+    Ok(result)
+}
+
+/// Tên các file PDF gộp; báo lỗi nếu thư mục không tồn tại hoặc file đã có (không ghi đè).
+fn merged_targets(plan: &Plan, folder: &str) -> Result<Vec<crate::pdf::MergedFile>, String> {
+    let folder = Path::new(folder);
+    if folder.as_os_str().is_empty() || !folder.is_dir() {
+        return Err(tr!(
+            "Thư mục xuất PDF không tồn tại: {}",
+            "The PDF export folder does not exist: {}",
+            folder.display()
+        ));
+    }
+    let files = crate::pdf::merged_files(&plan.jobs, folder);
+    if let Some(file) = files.iter().find(|f| f.path.exists()) {
+        return Err(tr!(
+            "File {} đã tồn tại. Hãy chọn thư mục khác hoặc xóa file cũ; ứng dụng không ghi đè.",
+            "File {} already exists. Choose another folder or delete the old file; the app does not overwrite files.",
+            file.path.display()
+        ));
+    }
+    Ok(files)
 }

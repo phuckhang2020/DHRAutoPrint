@@ -254,7 +254,7 @@ try {
         } else {
             $result.printer_supported = $true
         }
-        if ($request.mode -eq 'print' -and $request.expected_printer -ne $result.printer) {
+        if ($request.mode -eq 'print' -and -not [string]::IsNullOrEmpty([string]$request.expected_printer) -and $request.expected_printer -ne $result.printer) {
             throw (T 'Máy in đã thay đổi. Hãy xem trước lại trước khi in.' 'The printer changed. Preview again before printing.')
         }
         if ($request.mode -eq 'print' -and -not $result.printer_supported) {
@@ -269,6 +269,11 @@ try {
         }
         $invalid = [System.IO.Path]::GetInvalidFileNameChars()
         foreach ($job in $request.jobs) {
+            if ($request.pdf_merge) {
+                # Gộp theo batch: xuất từng tài liệu ra thư mục tạm, ứng dụng gộp sau.
+                $pdfFiles[$job.copy] = [System.IO.Path]::ChangeExtension([string]$job.copy, '.pdf')
+                continue
+            }
             $base = "$($job.batch)_$($job.document)_$($job.version)"
             foreach ($c in $invalid) { $base = $base.Replace([string]$c, '_') }
             $file = Join-Path $folder "$base.pdf"

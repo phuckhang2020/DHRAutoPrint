@@ -1,6 +1,6 @@
 [package]
 name = "dhr_auto_print"
-version = "1.4.1"
+version = "1.4.2"
 edition = "2024"
 build = "build.rs"
 
@@ -8,6 +8,7 @@ build = "build.rs"
 calamine = { version = "0.38.0", features = ["dates"] }
 chrono = { version = "0.4.45", features = ["serde"] }
 csv = "1"
+lopdf = { version = "0.47.0", default-features = false }
 rfd = "0.18.0"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }

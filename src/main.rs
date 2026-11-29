@@ -23,6 +23,8 @@ struct CachedPreview {
     target: excel::Target,
     printer: String,
     printer_supported: bool,
+    /// Đã xuất PDF thành công từ bản xem trước này: cho phép in ngay ra máy in thật.
+    pdf_exported: bool,
 }
 
 struct Operation<'a>(&'a AtomicBool);
@@ -252,6 +254,7 @@ fn preview_plan_run(
         target: target.clone(),
         printer: printer.clone(),
         printer_supported,
+        pdf_exported: false,
     });
     Ok(Preview {
         plan,
@@ -264,44 +267,78 @@ fn preview_plan_run(
     })
 }
 
+/// Đích của lệnh `print_preview`.
+enum Output {
+    /// In ra máy in của bản xem trước.
+    Print,
+    /// Xuất PDF vào thư mục (có thể gộp theo batch).
+    Pdf { folder: String, merge: bool },
+    /// In ra máy in thật sau khi đã xuất PDF thành công từ cùng bản xem trước.
+    PrintAfterPdf { printer: String },
+}
+
 fn print_preview_run(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-    pdf_folder: Option<String>,
+    output: &Output,
     selected: &[usize],
 ) -> Result<excel::ExcelResult, String> {
     let _operation = operation(&state)?;
-    let preview = state
+    let mut cache = state
         .preview
         .lock()
-        .map_err(|_| tr!("Không đọc được bản xem trước", "Could not read the preview"))?
-        .take()
-        .ok_or(tr!(
+        .map_err(|_| tr!("Không đọc được bản xem trước", "Could not read the preview"))?;
+    let missing = || {
+        tr!(
             "Chưa có bản xem trước hợp lệ; hãy kiểm tra lại trước khi in",
             "No valid preview; check again before printing"
-        ))?;
-    let mode = match (&preview.target, pdf_folder.as_deref()) {
-        (excel::Target::Pdf, Some(folder)) if !folder.trim().is_empty() => {
-            excel::Mode::Pdf { folder }
-        }
-        (excel::Target::Pdf, _) => {
+        )
+    };
+    let preview = cache.as_ref().ok_or_else(missing)?;
+    match (&preview.target, output) {
+        (excel::Target::Pdf, Output::Pdf { folder, .. }) if folder.trim().is_empty() => {
             return Err(tr!(
                 "Chưa chọn thư mục xuất PDF",
                 "No PDF export folder selected"
             ));
         }
-        (excel::Target::Printer { .. }, _) => {
+        (excel::Target::Pdf, Output::Pdf { .. }) => {}
+        (excel::Target::Pdf, Output::PrintAfterPdf { .. }) if !preview.pdf_exported => {
+            return Err(tr!(
+                "Hãy xuất PDF thành công trước khi in ra máy in.",
+                "Export the PDF successfully before printing."
+            ));
+        }
+        (excel::Target::Pdf, Output::PrintAfterPdf { .. }) => {}
+        (excel::Target::Printer { .. }, Output::Print) => {
             if !preview.printer_supported {
                 return Err(tr!(
                     "Máy in ảo cần hộp thoại không được hỗ trợ; chọn máy in vật lý hoặc Xuất PDF (kiểm thử) rồi kiểm tra lại.",
                     "Virtual printers that need a dialog are not supported; choose a physical printer or Export PDF (test), then check again."
                 ));
             }
-            excel::Mode::Print {
-                expected_printer: &preview.printer,
-            }
         }
+        _ => {
+            return Err(tr!(
+                "Đích in không khớp với bản xem trước",
+                "The print destination does not match the preview"
+            ));
+        }
+    }
+    // Bản xem trước PDF được giữ lại để xuất lại hoặc in ngay; lệnh in dùng một lần.
+    let preview = if matches!(output, Output::Pdf { .. }) {
+        let p = cache.as_ref().ok_or_else(missing)?;
+        CachedPreview {
+            plan: p.plan.clone(),
+            target: p.target.clone(),
+            printer: p.printer.clone(),
+            printer_supported: p.printer_supported,
+            pdf_exported: p.pdf_exported,
+        }
+    } else {
+        cache.take().ok_or_else(missing)?
     };
+    drop(cache);
     if storage::load(&database(&app)?)?.revision != preview.plan.revision {
         return Err(tr!(
             "Cấu hình đã thay đổi. Hãy xem trước lại.",
@@ -315,7 +352,43 @@ fn print_preview_run(
         ));
     }
     let plan = jobs::select_jobs(&preview.plan, selected)?;
-    excel::execute(&plan, &preview.target, mode)
+    match output {
+        Output::Print => excel::execute(
+            &plan,
+            &preview.target,
+            excel::Mode::Print {
+                expected_printer: Some(&preview.printer),
+            },
+        ),
+        Output::Pdf { folder, merge } => {
+            let result = excel::execute(
+                &plan,
+                &preview.target,
+                excel::Mode::Pdf {
+                    folder,
+                    merge: *merge,
+                },
+            )?;
+            if result.ok
+                && let Ok(mut cache) = state.preview.lock()
+                && let Some(cached) = cache.as_mut()
+                && cached.plan.revision == preview.plan.revision
+                && cached.plan.created_on == preview.plan.created_on
+            {
+                cached.pdf_exported = true;
+            }
+            Ok(result)
+        }
+        Output::PrintAfterPdf { printer } => excel::execute(
+            &plan,
+            &excel::Target::Printer {
+                name: printer.clone(),
+            },
+            excel::Mode::Print {
+                expected_printer: None,
+            },
+        ),
+    }
 }
 
 // ---------------------------------------------------------------- Windchill
@@ -967,20 +1040,29 @@ fn print_preview(
     state: tauri::State<'_, AppState>,
     pdf_folder: Option<String>,
     jobs: Vec<usize>,
+    merge: Option<bool>,
+    printer: Option<String>,
 ) -> Result<excel::ExcelResult, String> {
-    let action = if pdf_folder.is_some() {
-        "export_pdf"
-    } else {
-        "print"
+    let output = match (pdf_folder, printer) {
+        (Some(folder), _) => Output::Pdf {
+            folder,
+            merge: merge.unwrap_or(false),
+        },
+        (None, Some(printer)) => Output::PrintAfterPdf { printer },
+        (None, None) => Output::Print,
     };
-    let folder = pdf_folder.clone().unwrap_or_default();
-    let result = print_preview_run(app.clone(), state, pdf_folder, &jobs);
+    let action = match &output {
+        Output::Print => "print",
+        Output::Pdf { merge: false, .. } => "export_pdf",
+        Output::Pdf { merge: true, .. } => "export_pdf_merged",
+        Output::PrintAfterPdf { .. } => "print_after_pdf",
+    };
+    let result = print_preview_run(app.clone(), state, &output, &jobs);
     match &result {
         Ok(r) => {
-            let mut detail = if action == "print" {
-                format!("{} · {}", r.printer, r.sent.join("; "))
-            } else {
-                format!("{folder} · {}", r.sent.join("; "))
+            let mut detail = match &output {
+                Output::Pdf { folder, .. } => format!("{folder} · {}", r.sent.join("; ")),
+                _ => format!("{} · {}", r.printer, r.sent.join("; ")),
             };
             if !r.ok {
                 detail = format!("{detail} · {} {}", r.current, r.error);

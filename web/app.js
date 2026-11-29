@@ -11,7 +11,7 @@ const state = {
   batches: [], paste: "", preview: null, printResult: null,
   sku: 0, doc: 0, version: 0, family: 0, custom: 0, dirty: false, working: false,
   ready: false, loading: true, loadError: "",
-  templateSheets: {}, printers: null, printersError: "", target: "printer:", skipRevisionHistory: true,
+  templateSheets: {}, printers: null, printersError: "", target: "printer:", skipRevisionHistory: true, pdfMerge: false, pdfPrinter: "printer:", pdfExported: false,
   versionStatus: null, automationRunning: false, progress: null, compiled: {},
   versionTables: { sku: null, document: null }, vfilter: { sku: { text: "" }, document: { text: "", status: "" } }, autoMark: "", autoUpdating: false, versionTab: "sku",
   log: { preset: "24h", from: "", to: "", user: "", page: null, loading: false, error: "" },
@@ -20,6 +20,8 @@ const state = {
   solFilter: {}, trial: { sku: "", lot: "", quantity: "", results: null },
 };
 try { state.target = localStorage.getItem("dhr-target") || "printer:"; } catch (error) { console.error("Không đọc được đích in:", error); }
+try { state.pdfMerge = localStorage.getItem("dhr-pdf-merge") === "true"; } catch (error) { console.error("Không đọc được tuỳ chọn gộp PDF:", error); }
+try { state.pdfPrinter = localStorage.getItem("dhr-pdf-printer") || "printer:"; } catch (error) { state.pdfPrinter = "printer:"; console.error("Không đọc được máy in sau PDF:", error); }
 try { state.skipRevisionHistory = localStorage.getItem("dhr-skip-revision-history") !== "false"; } catch (error) { console.error("Không đọc được tuỳ chọn Revision History:", error); }
 try { setLanguage(localStorage.getItem("dhr-lang") || "vi"); } catch (error) { console.error("Không đọc được ngôn ngữ:", error); }
 // Tên nguồn giữ dạng tiếng Anh ở cả hai ngôn ngữ.
@@ -474,13 +476,23 @@ function loadPrinters(force = false) {
     .catch((error) => { state.printers = []; state.printersError = String(error); })
     .finally(() => { if (state.page === "queue") render(); });
 }
-function targetCard() {
-  loadPrinters();
+// Danh sách máy in dạng [giá trị "printer:<tên>", nhãn].
+function printerOptions() {
   const printers = Array.isArray(state.printers) ? state.printers : [];
   const fallback = printers.find((p) => p.default);
-  const options = [["printer:", `${t("queue.defaultPrinter")}${fallback ? ` (${fallback.name})` : ""}`]]
-    .concat(printers.map((p) => [`printer:${p.name}`, `${p.name}${p.default ? t("queue.isDefault") : ""}${p.virtual ? t("queue.isVirtual") : ""}`]))
-    .concat([["pdf", t("queue.pdf")]]);
+  return [["printer:", `${t("queue.defaultPrinter")}${fallback ? ` (${fallback.name})` : ""}`]]
+    .concat(printers.map((p) => [`printer:${p.name}`, `${p.name}${p.default ? t("queue.isDefault") : ""}${p.virtual ? t("queue.isVirtual") : ""}`]));
+}
+// Máy in chọn để in sau khi xuất PDF là máy in ảo (không in tự động được).
+function pdfPrinterVirtual() {
+  const printers = Array.isArray(state.printers) ? state.printers : [];
+  const name = state.pdfPrinter.slice("printer:".length);
+  const printer = name ? printers.find((p) => p.name === name) : printers.find((p) => p.default);
+  return Boolean(printer?.virtual);
+}
+function targetCard() {
+  loadPrinters();
+  const options = printerOptions().concat([["pdf", t("queue.pdf")]]);
   if (!options.some(([value]) => value === state.target)) options.splice(1, 0, [state.target, t("queue.notFound", { name: state.target.slice("printer:".length) })]);
   const note = state.target === "pdf" ? `<div class="banner info">${e(t("queue.pdfNote"))}</div>` : "";
   return `<div class="card"><div class="card-heading"><div><h2>${e(t("queue.targetTitle"))}${infoButton("queue.targetText")}</h2></div>${button(state.printers === "loading" ? t("queue.loading") : t("queue.refresh"), "reload-printers", "secondary small", state.printers === "loading" ? "disabled" : "")}</div>
@@ -954,8 +966,8 @@ function queuePage() {
       ${table(["✓", "Batch", t("queue.document"), "Version", "Worksheet", t("input.status")], jobRows, t("queue.noDocuments"))}
       <div class="section-title"><h3>${e(t("queue.detailTitle"))}${infoButton("queue.detailText")}</h3></div>${details}
       <div class="section-title">${preview.target.kind === "pdf"
-        ? `<span class="spacer"></span>${infoButton("queue.pdfHelp")}${button(t("queue.exportPdf"), "export-pdf", "primary", state.working || !selectedJobs().length ? "disabled" : "")}`
-        : `<span class="spacer"></span>${infoButton("queue.printHelp")}${button(t("queue.print"), "print", "primary", state.working || !preview.printer_supported || !selectedJobs().length ? "disabled" : "")}`}</div>${selectedJobs().length ? "" : `<div class="banner">${e(t("queue.noneSelected"))}</div>`}</div>`
+        ? `<span class="spacer"></span><label class="check"><input type="checkbox" data-scope="selection" data-field="pdf-merge" ${state.pdfMerge ? "checked" : ""} ${state.working ? "disabled" : ""}> ${e(t("queue.pdfMerge"))}</label>${infoButton(state.pdfMerge ? "queue.pdfMergeHelp" : "queue.pdfHelp")}${button(t("queue.exportPdf"), "export-pdf", "primary", state.working || !selectedJobs().length ? "disabled" : "")}`
+        : `<span class="spacer"></span>${infoButton("queue.printHelp")}${button(t("queue.print"), "print", "primary", state.working || !preview.printer_supported || !selectedJobs().length ? "disabled" : "")}`}</div>${selectedJobs().length ? "" : `<div class="banner">${e(t("queue.noneSelected"))}</div>`}${preview.target.kind === "pdf" && state.pdfExported ? printAfterPdf() : ""}</div>`
     : empty(t("queue.noPreview"), t("queue.noPreviewText"), "◷");
   return `${heading(t("queue.kicker"), t("page.queue"), t("queue.description"))}
     <div class="stack">
@@ -967,6 +979,17 @@ function queuePage() {
         ${previewBody}
       </div>
     </div>`;
+}
+
+// Sau khi xuất PDF thành công: in ngay bản xem trước này ra máy in thật, không cần kiểm tra lại.
+function printAfterPdf() {
+  const options = printerOptions();
+  if (!options.some(([value]) => value === state.pdfPrinter)) options.splice(1, 0, [state.pdfPrinter, t("queue.notFound", { name: state.pdfPrinter.slice("printer:".length) })]);
+  const virtual = pdfPrinterVirtual();
+  const disabled = state.working || virtual || !selectedJobs().length || state.printers === "loading";
+  return `<div class="section-title"><h3>${e(t("queue.printAfterPdfTitle"))}${infoButton("queue.printAfterPdfHelp")}</h3></div>
+    <div class="section-title"><label class="field">${e(t("queue.pdfPrinter"))}<select data-scope="selection" data-field="pdf-printer" ${state.working ? "disabled" : ""}>${selectOptions(options, state.pdfPrinter)}</select></label><span class="spacer"></span>${button(t("queue.printAfterPdf"), "print-after-pdf", "primary", disabled ? "disabled" : "")}</div>
+    ${virtual ? `<div class="banner">${e(t("queue.pdfPrinterVirtual"))}</div>` : ""}`;
 }
 
 // Mục SKU khớp ô tìm kiếm (theo mã hoặc family).
@@ -1615,6 +1638,7 @@ async function action(name, node) {
       try {
         state.preview = await invoke("preview_plan", { batches: state.batches, target: targetValue() });
         state.printSelection = state.preview.plan.jobs.map(() => true);
+        state.pdfExported = false;
         state.printResult = null; toast(t("queue.checked"));
       } finally { state.working = false; }
       break;
@@ -1627,7 +1651,7 @@ async function action(name, node) {
       dialog(t("queue.confirmTitle"), t("queue.confirmText", { count: jobs.length, printer: state.preview.printer }), [], async () => {
         state.working = true; render();
         try {
-          state.printResult = await invoke("print_preview", { pdfFolder: null, jobs });
+          state.printResult = await invoke("print_preview", { pdfFolder: null, jobs, merge: false, printer: null });
           state.preview = null;
         } catch (error) {
           state.preview = null;
@@ -1641,12 +1665,28 @@ async function action(name, node) {
       const folder = await invoke("pick_pdf_folder");
       if (!folder) return;
       state.working = true; render();
+      // Bản xem trước được giữ lại để xuất lại hoặc in ngay ra máy in thật.
       try {
-        const result = await invoke("print_preview", { pdfFolder: folder, jobs });
+        const result = await invoke("print_preview", { pdfFolder: folder, jobs, merge: state.pdfMerge, printer: null });
         state.printResult = { ...result, pdf: true, folder };
-        if (result.ok) toast(t("queue.pdfDone", { count: result.sent.length }));
-      } finally { state.preview = null; state.working = false; }
+        if (result.ok) { state.pdfExported = true; toast(t("queue.pdfDone", { count: result.sent.length })); }
+      } finally { state.working = false; }
       break;
+    }
+    case "print-after-pdf": {
+      const jobs = selectedJobs();
+      if (!jobs.length) throw t("queue.noneSelected");
+      if (pdfPrinterVirtual()) throw t("queue.pdfPrinterVirtual");
+      const name = state.pdfPrinter.slice("printer:".length);
+      const fallback = (Array.isArray(state.printers) ? state.printers : []).find((p) => p.default);
+      dialog(t("queue.confirmTitle"), t("queue.confirmText", { count: jobs.length, printer: name || fallback?.name || t("queue.defaultPrinter") }), [], async () => {
+        state.working = true; render();
+        try {
+          state.printResult = await invoke("print_preview", { pdfFolder: null, jobs, merge: false, printer: name });
+        } catch (error) {
+          throw `${error}\n${t("queue.printStarted")}`;
+        } finally { state.preview = null; state.pdfExported = false; state.working = false; }
+      }); return;
     }
     case "reload-printers": loadPrinters(true); break;
     case "save": await saveSettings(); toast(t("admin.savedToast")); break;
@@ -1964,6 +2004,16 @@ document.addEventListener("change", (event) => {
   else if (node.dataset.scope === "selection" && node.dataset.field === "skip-revision-history") {
     state.skipRevisionHistory = node.checked;
     try { localStorage.setItem("dhr-skip-revision-history", String(node.checked)); } catch (error) { console.error("Không lưu được tuỳ chọn Revision History:", error); }
+    render();
+  }
+  else if (node.dataset.scope === "selection" && node.dataset.field === "pdf-merge") {
+    state.pdfMerge = node.checked;
+    try { localStorage.setItem("dhr-pdf-merge", String(node.checked)); } catch (error) { console.error("Không lưu được tuỳ chọn gộp PDF:", error); }
+    render();
+  }
+  else if (node.dataset.scope === "selection" && node.dataset.field === "pdf-printer") {
+    state.pdfPrinter = node.value;
+    try { localStorage.setItem("dhr-pdf-printer", state.pdfPrinter); } catch (error) { console.error("Không lưu được máy in sau PDF:", error); }
     render();
   }
   else if (node.dataset.scope === "selection" && node.dataset.field === "target") {

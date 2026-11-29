@@ -245,14 +245,19 @@ mới) kèm thời gian, tên người dùng Windows và kết quả. Lọc nhan
 3. **Kiểm tra & xem trước:** Excel điền dữ liệu vào bản sao template, kiểm tra
    version, worksheet và ô gộp. Xem lại danh sách tài liệu và giá trị từng ô.
 4. **Xác nhận gửi lệnh in** hoặc **Xuất PDF…** (mỗi tài liệu thành một file
-   `<Batch>_<Document>_<Version>.pdf`; không ghi đè file đã có).
+   `<Batch>_<Document>_<Version>.pdf`; không ghi đè file đã có). Tick
+   **Gộp 1 file** để mỗi batch ra một file `<Batch>_<SKU>.pdf` gồm các tài
+   liệu được chọn theo thứ tự trong bảng.
+5. Nếu PDF đã đúng: ở mục **In ra máy in thật** chọn máy in rồi **In ra máy
+   in…** để in ngay các tài liệu đang được chọn, không cần kiểm tra lại.
 
 Nguyên tắc an toàn:
 - Template gốc không bao giờ bị sửa; Excel chỉ làm việc trên bản sao tạm, tắt
   macro/event và không cập nhật liên kết ngoài. Template có kết nối dữ liệu
   tự động bị từ chối.
-- Bản xem trước chỉ dùng một lần. Đổi dữ liệu, cấu hình, máy in, template hoặc
-  ngày in đều cần xem trước lại.
+- Bản xem trước chỉ dùng một lần để in (bản xem trước PDF được giữ lại để
+  xuất lại hoặc in ngay sau khi xuất PDF thành công). Đổi dữ liệu, cấu hình,
+  đích in, template hoặc ngày in đều cần xem trước lại.
 - Máy in ảo cần hộp thoại lưu file (Microsoft Print to PDF, XPS, OneNote…)
   không in tự động được; dùng Xuất PDF thay thế.
 - "Đã gửi" chỉ xác nhận lệnh đã gửi tới hàng đợi, không xác nhận giấy đã in.
