@@ -535,14 +535,16 @@ function compiledLine(element) {
 function stepRow(kind, step, index, count) {
   const attrs = (field) => `data-scope="step" data-script="${kind}" data-index="${index}" data-field="${field}"`;
   const placeholder = step.action === "open" ? "https://…" : step.action === "delay" ? t("auto.seconds") : step.action === "input" ? (kind === "download" ? "{Số Tài liệu}" : "{SKU}") : "—";
+  // Chỉ hiện ô Element/Giá trị khi loại thao tác dùng tới (dữ liệu cũ vẫn giữ trong cấu hình).
+  const withElement = needsElement(step.action);
+  const none = `<span class="muted">—</span>`;
   return `<tr>
     <td class="step-no">${index + 1}</td>
     <td><input ${attrs("label")} value="${e(step.label)}" placeholder="${e(t("auto.labelPlaceholder"))}" aria-label="${e(t("auto.label"))}"></td>
-    <td class="step-element"><textarea ${attrs("element")} rows="2" class="code" placeholder="${e(t("auto.elementPlaceholder"))}" aria-label="Element" ${needsElement(step.action) ? "" : "disabled"}>${e(step.element)}</textarea>${needsElement(step.action) ? compiledLine(step.element) : ""}</td>
     <td><select ${attrs("action")} aria-label="${e(t("auto.action"))}">${selectOptions(stepActions(), step.action)}</select></td>
-    <td><input ${attrs("value")} value="${e(step.value)}" placeholder="${e(placeholder)}" aria-label="${e(t("auto.value"))}" ${needsValue(step.action) ? "" : "disabled"}></td>
-    <td><input class="short" type="number" min="1" max="1800" ${attrs("timeout")} value="${step.timeout ?? ""}" placeholder="${step.action === "download" ? 120 : 30}" aria-label="${e(t("auto.timeout"))}"></td>
-    <td><div class="step-actions">${button("↑", "step-up", "secondary small", `data-script="${kind}" data-index="${index}" ${index ? "" : "disabled"} title="${e(t("auto.up"))}"`)}${button("↓", "step-down", "secondary small", `data-script="${kind}" data-index="${index}" ${index < count - 1 ? "" : "disabled"} title="${e(t("auto.down"))}"`)}${button(t("auto.find"), "step-find", "secondary small", `data-script="${kind}" data-index="${index}" ${needsElement(step.action) && step.element.trim() ? "" : "disabled"}`)}${button(t("common.delete"), "step-remove", "danger small", `data-script="${kind}" data-index="${index}"`)}</div></td></tr>`;
+    <td class="step-element">${withElement ? `<textarea ${attrs("element")} rows="2" class="code" placeholder="${e(t("auto.elementPlaceholder"))}" aria-label="Element">${e(step.element)}</textarea>${compiledLine(step.element)}` : none}</td>
+    <td>${needsValue(step.action) ? `<input ${attrs("value")} value="${e(step.value)}" placeholder="${e(placeholder)}" aria-label="${e(t("auto.value"))}">` : none}</td>
+    <td><div class="step-actions">${button("↑", "step-up", "secondary small", `data-script="${kind}" data-index="${index}" ${index ? "" : "disabled"} title="${e(t("auto.up"))}"`)}${button("↓", "step-down", "secondary small", `data-script="${kind}" data-index="${index}" ${index < count - 1 ? "" : "disabled"} title="${e(t("auto.down"))}"`)}${withElement ? button(t("auto.find"), "step-find", "secondary small", `data-script="${kind}" data-index="${index}" ${step.element.trim() ? "" : "disabled"}`) : ""}${button(t("common.delete"), "step-remove", "danger small", `data-script="${kind}" data-index="${index}"`)}</div></td></tr>`;
 }
 const scriptTitles = { sku_check: ["auto.skuCheckTitle", "auto.skuCheckText"], doc_check: ["auto.docCheckTitle", "auto.docCheckText"], download: ["auto.downloadTitle", "auto.downloadText"] };
 function scriptCard(kind) {
@@ -552,7 +554,7 @@ function scriptCard(kind) {
   const repeat = check ? scoped(field(t("auto.repeat"), "script", "repeat", script.repeat || "once", { options: [["once", t("auto.repeatOnce")], ["sku", t("auto.repeatSku")], ["document", t("auto.repeatDoc")]] }))
     : `<label class="field"><span>${e(t("dl.mode"))}${infoButton(["dl.modeAutoHelp", "dl.modeManualHelp"])}</span><select data-scope="automation" data-field="download_mode">${selectOptions([["auto", t("dl.modeAuto")], ["manual", t("dl.modeManual")]], automation().download_mode || "auto")}</select></label>`;
   const steps = `<div class="section-title"><h3>${e(t("auto.stepsTitle"))}${infoButton(check ? "auto.checkVars" : "auto.downloadVars")}</h3></div>
-    ${table(["#", t("auto.label"), "Element", t("auto.action"), t("auto.value"), t("auto.timeout"), ""], script.steps.map((step, index) => stepRow(kind, step, index, script.steps.length)), t("auto.noSteps"))}
+    <div class="steps-table">${table(["#", t("auto.label"), t("auto.action"), "Element", t("auto.value"), ""], script.steps.map((step, index) => stepRow(kind, step, index, script.steps.length)), t("auto.noSteps"))}</div>
     <div class="table-footer-actions">${button(t("auto.addStep"), "step-add", "secondary small", `data-script="${kind}"`)}</div>`;
   let columnsBlock = "";
   if (check) {
@@ -2042,7 +2044,6 @@ document.addEventListener("input", (event) => {
   if (scope === "custom" && key === "expression") state.customCaret = [node.selectionStart, node.selectionEnd];
   if (key === "excluded_dates") value = value.split(/\r?\n/).map((d) => d.trim()).filter(Boolean);
   if (["months", "max_sublots"].includes(key)) value = value === "" ? null : Number(value);
-  if (scope === "step" && key === "timeout") value = value === "" ? null : Number(value);
   if (scope === "columns" && key === "states") value = value.split(/[,;]/).map((x) => x.trim()).filter(Boolean);
   if (scope === "update" && key === "times") value = value.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
   if (key === "days") value = value === "" ? null : Number(value);
