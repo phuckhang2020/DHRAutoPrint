@@ -370,6 +370,79 @@ pub struct Sku {
     pub code: String,
     pub family: String,
     pub documents: Vec<Document>,
+    /// Thông số đóng gói cho nguồn Alu Label / Carton Label.
+    #[serde(default)]
+    pub packing: Packing,
+}
+
+/// Thông số đóng gói của SKU (trống = chưa thiết lập; buffer trống = 1).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Packing {
+    /// Số kit trong một túi nhôm.
+    pub kits_per_bag: Option<u32>,
+    /// Số túi nhôm trong một thùng.
+    pub bags_per_carton: Option<u32>,
+    /// Tỉ lệ buffer nhãn túi nhôm.
+    pub alu_buffer: Option<f64>,
+    /// Tỉ lệ buffer nhãn carton.
+    pub carton_buffer: Option<f64>,
+}
+
+/// ROUNDUP(x, 0) của Excel; bỏ sai số dấu phẩy động (vd 99.00000000000001 → 99).
+fn round_up(value: f64) -> f64 {
+    ((value * 1e9).round() / 1e9).ceil()
+}
+
+impl Packing {
+    pub fn validate(&self) -> Result<(), String> {
+        if [self.kits_per_bag, self.bags_per_carton].contains(&Some(0)) {
+            return Err(tr!(
+                "số kit/túi nhôm và số túi nhôm/thùng phải từ 1 trở lên",
+                "kits per aluminium bag and bags per carton must be at least 1"
+            ));
+        }
+        if [self.alu_buffer, self.carton_buffer]
+            .iter()
+            .flatten()
+            .any(|b| !(b.is_finite() && *b > 0.0 && *b <= 10.0))
+        {
+            return Err(tr!(
+                "tỉ lệ buffer nhãn phải lớn hơn 0 và không quá 10",
+                "the label buffer ratio must be greater than 0 and at most 10"
+            ));
+        }
+        Ok(())
+    }
+
+    fn kits(&self, sku: &str) -> Result<f64, String> {
+        self.kits_per_bag.map(f64::from).ok_or_else(|| {
+            tr!(
+                "SKU {sku} chưa thiết lập số kit/túi nhôm (cấu hình SKU → Đóng gói)",
+                "SKU {sku} has no kits per aluminium bag set (SKU settings → Packing)"
+            )
+        })
+    }
+
+    /// Nhãn túi nhôm = ROUNDUP(BQ / (kit/túi × túi/thùng) × buffer, 0) × túi/thùng.
+    pub fn alu_labels(&self, sku: &str, quantity: f64) -> Result<f64, String> {
+        let kits = self.kits(sku)?;
+        let bags = self.bags_per_carton.map(f64::from).ok_or_else(|| {
+            tr!(
+                "SKU {sku} chưa thiết lập số túi nhôm/thùng (cấu hình SKU → Đóng gói)",
+                "SKU {sku} has no aluminium bags per carton set (SKU settings → Packing)"
+            )
+        })?;
+        Ok(round_up(quantity / (kits * bags) * self.alu_buffer.unwrap_or(1.0)) * bags)
+    }
+
+    /// Nhãn carton = ROUNDUP(BQ / kit/túi × buffer, 0).
+    pub fn carton_labels(&self, sku: &str, quantity: f64) -> Result<f64, String> {
+        let kits = self.kits(sku)?;
+        Ok(round_up(
+            quantity / kits * self.carton_buffer.unwrap_or(1.0),
+        ))
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -582,6 +655,8 @@ pub const KINDS: &[&str] = &[
     "line",
     "solution_quantity",
     "water_quantity",
+    "alu_label",
+    "carton_label",
 ];
 
 /// Nguồn mặc định dùng được làm token `{Tên}` trong giá trị tùy chỉnh.
@@ -598,6 +673,8 @@ pub const TOKEN_SOURCES: &[(&str, &str)] = &[
     ("Expiry Date", "expiry_date"),
     ("SKU Revision", "sku_revision"),
     ("Line", "line"),
+    ("Alu Label", "alu_label"),
+    ("Carton Label", "carton_label"),
 ];
 
 /// Nguồn có tham số là tên dung dịch; token tương ứng là `{<tiền tố> <dung dịch>}`.
@@ -1009,6 +1086,9 @@ impl Settings {
                     sku.code
                 ));
             }
+            sku.packing
+                .validate()
+                .map_err(|e| format!("SKU {}: {e}", sku.code))?;
             let mut numbers = HashSet::new();
             for doc in &sku.documents {
                 if doc.number.trim().is_empty() || !numbers.insert(&doc.number) {
@@ -1220,6 +1300,66 @@ mod tests {
         for cell in ["A0", "XFE1", "A1048577", "A1:B2", "$A$1", "ZZZZ1"] {
             assert!(!valid_cell(cell));
         }
+    }
+
+    #[test]
+    fn computes_packing_labels() {
+        let packing = Packing {
+            kits_per_bag: Some(8),
+            bags_per_carton: Some(2),
+            alu_buffer: Some(0.99),
+            carton_buffer: Some(0.99),
+        };
+        for (quantity, alu, carton) in [
+            (7992.0, 990.0, 990.0),
+            (1600.0, 198.0, 198.0),
+            (1000.0, 124.0, 124.0),
+        ] {
+            assert_eq!(packing.alu_labels("S", quantity).unwrap(), alu);
+            assert_eq!(packing.carton_labels("S", quantity).unwrap(), carton);
+        }
+        // Buffer trống = 1.
+        let plain = Packing {
+            alu_buffer: None,
+            carton_buffer: None,
+            ..packing.clone()
+        };
+        assert_eq!(plain.alu_labels("S", 1000.0).unwrap(), 126.0);
+        assert_eq!(plain.carton_labels("S", 1000.0).unwrap(), 125.0);
+        let no_bags = Packing {
+            bags_per_carton: None,
+            ..packing.clone()
+        };
+        assert!(no_bags.alu_labels("S", 1000.0).unwrap_err().contains("S"));
+        assert_eq!(no_bags.carton_labels("S", 1000.0).unwrap(), 124.0);
+        assert!(Packing::default().carton_labels("S", 1000.0).is_err());
+        assert!(packing.validate().is_ok());
+        for bad in [
+            Packing {
+                kits_per_bag: Some(0),
+                ..Default::default()
+            },
+            Packing {
+                carton_buffer: Some(0.0),
+                ..Default::default()
+            },
+            Packing {
+                alu_buffer: Some(f64::NAN),
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.validate().is_err());
+        }
+        let mut settings = settings_with(vec![], &[]);
+        settings.skus[0].packing.kits_per_bag = Some(0);
+        assert!(settings.validate_draft().unwrap_err().contains("SKU"));
+        // Cấu hình cũ không có `packing`.
+        let sku: Sku = serde_json::from_str(r#"{"code":"S","family":"","documents":[]}"#).unwrap();
+        assert_eq!(sku.packing, Packing::default());
+        assert_eq!(
+            token_source("alu label"),
+            Some(("alu_label", String::new()))
+        );
     }
 
     fn settings_with(mappings: Vec<Mapping>, customs: &[(&str, &str)]) -> Settings {

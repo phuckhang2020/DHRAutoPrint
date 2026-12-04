@@ -166,15 +166,28 @@ pub fn cleanup() -> bool {
 /// CHANGELOG được nhúng vào exe để hiện "Có gì mới" không cần mạng.
 pub const CHANGELOG: &str = include_str!("../CHANGELOG.md");
 
-/// Nội dung mục `## [version]` trong CHANGELOG (không gồm dòng tiêu đề).
-pub fn release_notes(changelog: &str, version: &str) -> Option<String> {
+/// Dòng ngăn phần tiếng Việt (trước) và tiếng Anh (sau) trong một mục CHANGELOG.
+pub const ENGLISH_MARKER: &str = "<!-- en -->";
+
+/// Nội dung mục `## [version]` trong CHANGELOG (không gồm dòng tiêu đề) theo ngôn ngữ;
+/// mục chưa có phần tiếng Anh thì dùng phần tiếng Việt.
+pub fn release_notes(changelog: &str, version: &str, english: bool) -> Option<String> {
     let heading = format!("## [{}]", version.trim().trim_start_matches(['v', 'V']));
     let mut lines = changelog.lines();
     lines.find(|line| line.trim_start().starts_with(&heading))?;
     let body: Vec<&str> = lines
         .take_while(|line| !line.trim_start().starts_with("## ["))
         .collect();
-    let notes = body.join("\n").trim().to_string();
+    let split = body.iter().position(|line| line.trim() == ENGLISH_MARKER);
+    let (vi, en) = match split {
+        Some(at) => (&body[..at], &body[at + 1..]),
+        None => (&body[..], &body[body.len()..]),
+    };
+    let text = |part: &[&str]| part.join("\n").trim().to_string();
+    let notes = match (english, text(en)) {
+        (true, en) if !en.is_empty() => en,
+        _ => text(vi),
+    };
     (!notes.is_empty()).then_some(notes)
 }
 
@@ -233,14 +246,31 @@ mod tests {
     fn reads_release_notes() {
         let log = "# Changelog\n\n## [Unreleased]\n\n- Next\n\n## [1.4.20] - x\n\n- Twenty\n\n## [1.4.2] - 2026-11-29\n\n### Thêm\n\n- **A** `b`\n  tiếp\n\n## [1.4.1] - x\n\n- Old\n\n## [1.0.0]\n";
         assert_eq!(
-            release_notes(log, "1.4.2").as_deref(),
+            release_notes(log, "1.4.2", false).as_deref(),
             Some("### Thêm\n\n- **A** `b`\n  tiếp")
         );
-        assert_eq!(release_notes(log, "v1.4.20").as_deref(), Some("- Twenty"));
-        assert_eq!(release_notes(log, "1.4.1").as_deref(), Some("- Old"));
-        assert_eq!(release_notes(log, "1.0.0"), None);
-        assert_eq!(release_notes(log, "2.0.0"), None);
-        assert!(release_notes(CHANGELOG, "1.4.2").is_some());
+        assert_eq!(
+            release_notes(log, "v1.4.20", false).as_deref(),
+            Some("- Twenty")
+        );
+        // Mục chưa có phần tiếng Anh: dùng tiếng Việt.
+        assert_eq!(release_notes(log, "1.4.1", true).as_deref(), Some("- Old"));
+        assert_eq!(release_notes(log, "1.0.0", false), None);
+        assert_eq!(release_notes(log, "2.0.0", false), None);
+        let both = "## [2.0.0]\n\n- Mới\n\n<!-- en -->\n\n- New\n\n## [1.0.0]\n";
+        assert_eq!(
+            release_notes(both, "2.0.0", false).as_deref(),
+            Some("- Mới")
+        );
+        assert_eq!(release_notes(both, "2.0.0", true).as_deref(), Some("- New"));
+        for english in [false, true] {
+            let notes = release_notes(CHANGELOG, current_version(), english).unwrap();
+            assert!(!notes.contains(ENGLISH_MARKER));
+        }
+        assert_ne!(
+            release_notes(CHANGELOG, current_version(), false),
+            release_notes(CHANGELOG, current_version(), true)
+        );
     }
 
     #[test]

@@ -31,6 +31,7 @@ const sourceKinds = [
   ["issue_date", "Issue Date"], ["manufacturing_date", "Manufacturing Date"], ["expiry_date", "Expiry Date"], ["formula", "Formulas"],
   ["custom", "Custom"], ["sku_revision", "SKU Revision"], ["line", "Line"],
   ["solution_quantity", "Solution Quantity"], ["water_quantity", "Water Quantity"],
+  ["alu_label", "Alu Label"], ["carton_label", "Carton Label"],
 ];
 const isSolutionKind = (kind) => kind === "solution_quantity" || kind === "water_quantity";
 // Nguồn mặc định dùng được làm token {Tên} trong giá trị tùy chỉnh (giống TOKEN_SOURCES trong config.rs).
@@ -1091,6 +1092,11 @@ function parseFormat(data) {
   return empty ? null : format;
 }
 
+// Ô thông số đóng gói của SKU (nguồn Alu Label / Carton Label); trống = null.
+function packingField(label, key, step, placeholder) {
+  const value = selectedSku()?.packing?.[key] ?? "";
+  return `<label class="field">${e(t(label))}<input type="number" min="0" step="${step}" data-scope="packing" data-field="${key}" value="${e(value)}" placeholder="${e(placeholder)}"></label>`;
+}
 function skuDetails() {
   const sku = selectedSku();
   if (!sku) return `<div class="card">${empty(t("sku.noneSelected"), t("sku.noneSelectedText"), "◫")}</div>`;
@@ -1105,7 +1111,9 @@ function skuDetails() {
   const mapRows = v?.mappings.map((m, index) => mappingRow(m, index, sheets, v.mappings.length)) || [];
   const canCopy = v && v.mappings.some((m) => m.sheet) && v.sheets.filter((s) => s.name).length >= 2;
   const skuCard = `<div class="card"><div class="card-heading"><div><h2>${e(sku.code)}${infoButton("sku.detailText")}</h2></div><div class="actions">${button(t("sku.relink"), "relink-templates", "secondary small", sku.documents.some((d) => d.versions.some((x) => x.template)) ? "" : "disabled")}${button(t("sku.clone"), "clone-sku", "secondary small")}${button(t("sku.delete"), "delete-sku", "danger small")}</div></div>
-    <div class="form-grid two">${field(t("sku.code"), "sku", "code", sku.code)}${field("Family", "sku", "family", sku.family, { options: state.settings.families.map((f) => [f.name, f.name]), placeholder: t("sku.chooseFamily") })}</div></div>`;
+    <div class="form-grid two">${field(t("sku.code"), "sku", "code", sku.code)}${field("Family", "sku", "family", sku.family, { options: state.settings.families.map((f) => [f.name, f.name]), placeholder: t("sku.chooseFamily") })}</div>
+    <div class="section-title"><h3>${e(t("pack.title"))}${infoButton(["pack.help", "pack.helpBuffer"])}</h3></div>
+    <div class="form-grid four">${packingField("pack.kitsPerBag", "kits_per_bag", "1", "—")}${packingField("pack.bagsPerCarton", "bags_per_carton", "1", "—")}${packingField("pack.aluBuffer", "alu_buffer", "any", "1")}${packingField("pack.cartonBuffer", "carton_buffer", "any", "1")}</div></div>`;
   if (!doc) return `<div class="stack">${skuCard}<div class="card">${empty(t("sku.noDocs"), t("sku.noDocsText"), "▤")}</div></div>`;
   const templateInfo = v ? `<div class="wide help"><div class="code">${e(v.template || t("version.noTemplate"))}</div>${v.template ? `<div class="template-sheets"><span>${e(templateStatus(v))}</span>${button(t("version.reloadSheets"), "reload-sheets", "secondary small")}<label class="check"><input type="checkbox" data-scope="selection" data-field="skip-revision-history" ${state.skipRevisionHistory ? "checked" : ""}> ${e(t("version.skipRevision"))}</label></div>` : ""}</div>
     ${v.template && !templateMatches(v.template, doc.number) ? `<div class="wide banner">${e(t("version.templateMismatch", { number: doc.number }))}</div>` : ""}` : "";
@@ -1410,12 +1418,13 @@ function showWhatsNew(info) {
   });
 }
 async function openWhatsNew() {
-  await showWhatsNew(await invoke("whats_new"));
+  await showWhatsNew(await invoke("whats_new", { lang: language() }));
 }
 // Lần đầu mở phiên bản mới (vừa tự cập nhật, hoặc khác phiên bản đã lưu lần trước): hiện "Có gì mới".
 async function whatsNewOnStart() {
   const key = "dhr.lastVersion";
-  const info = await invoke("whats_new");
+  // Ghi chú theo ngôn ngữ giao diện hiện tại (CHANGELOG có phần tiếng Anh sau `<!-- en -->`).
+  const info = await invoke("whats_new", { lang: language() });
   let last = null;
   try { last = localStorage.getItem(key); } catch { /* không có localStorage */ }
   try { localStorage.setItem(key, info.version); } catch { /* bỏ qua */ }
@@ -2036,6 +2045,13 @@ document.addEventListener("input", (event) => {
     return;
   }
   if (!scope || scope === "selection") return;
+  if (scope === "packing") {
+    const sku = selectedSku();
+    if (!sku) return;
+    (sku.packing ||= {})[key] = node.value === "" ? null : Number(node.value);
+    markDirty();
+    return;
+  }
   const target = ({ sku: selectedSku(), doc: selectedDoc(), version: selectedVersion(), family: selectedFamily(), custom: state.settings.custom_values[state.custom], automation: state.settings.automation, step: state.settings.automation?.[node.dataset.script]?.steps[Number(index)], script: state.settings.automation?.[node.dataset.script], columns: ((script) => script && (script.columns ||= defaultColumns()))(state.settings.automation?.[node.dataset.script]), update: state.settings.automation && (state.settings.automation.update ||= { mode: "manual_all", times: [] }), sheet: selectedVersion()?.sheets[Number(index)], mapping: selectedVersion()?.mappings[Number(index)] })[scope];
   if (!target) return;
   // Đổi nguồn sang loại tham số khác (Custom, dung dịch, giá trị): giá trị cũ không còn ý nghĩa.

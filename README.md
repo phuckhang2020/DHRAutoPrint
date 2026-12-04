@@ -96,6 +96,7 @@ mã nguồn cần đóng ứng dụng và build lại.
    | SKU Revision | Revision có hiệu lực của SKU trong dữ liệu Windchill (vd `C.33 (Design)` → `C`); thiếu thì không cho in |
    | Line | Chuyền lấy từ số lot (xem *Dung dịch & lượng nước*) |
    | Solution Quantity / Water Quantity | Lượng dung dịch / lượng nước của dung dịch được chọn ở cột giá trị |
+   | Alu Label / Carton Label | Số nhãn túi nhôm / nhãn carton tính từ `Batch quantity` và thông số **Đóng gói** của SKU (kit/túi nhôm K, túi nhôm/thùng P, buffer; trống = 1): Alu = ROUNDUP(BQ/(K×P)×buffer)×P, Carton = ROUNDUP(BQ/K×buffer) |
 
    Các nguồn Sub-Batch (và Custom dùng sub-batch) cần thứ tự sub-batch. Với các worksheet cùng format
    (vd mỗi sheet là một sub-batch), cấu hình ánh xạ cho một sheet rồi dùng

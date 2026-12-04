@@ -3,6 +3,47 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.4.4] - 2026-12-05
+
+### Thêm
+
+- Thông số **Đóng gói** trong cấu hình SKU: số kit/túi nhôm, số túi nhôm/thùng,
+  buffer nhãn túi nhôm và buffer nhãn carton (để trống buffer = 1).
+- Hai nguồn ánh xạ mới **Alu Label** và **Carton Label** (cũng dùng được làm
+  token `{Alu Label}` / `{Carton Label}` trong Giá trị tùy chỉnh), tự tính số
+  nhãn theo Batch Quantity và thông số đóng gói của SKU; không cần tạo giá trị
+  tùy chỉnh riêng cho từng nhóm SKU. Nhân bản SKU chép cả thông số đóng gói.
+
+### Thay đổi
+
+- Bảng bước script Windchill: cột xếp lại thành Nhãn, Loại, Element, Giá trị;
+  chỉ hiện ô Element/Giá trị khi loại thao tác cần (Đóng cửa sổ không có ô
+  nào); bỏ cột Chờ (giây) — app tự chờ phần tử tối đa 30 giây (Click tải file
+  120 giây), cần chờ thêm thì chèn bước Chờ (giây). Dòng tiêu đề giữ cố định
+  khi cuộn.
+- Hộp thoại **Có gì mới** hiển thị theo ngôn ngữ đang chọn trong app.
+
+<!-- en -->
+
+### Added
+
+- **Packing** settings per SKU: kits per aluminium bag, aluminium bags per
+  carton, aluminium label buffer and carton label buffer (blank buffer = 1).
+- Two new mapping sources, **Alu Label** and **Carton Label** (also available
+  as `{Alu Label}` / `{Carton Label}` tokens in Custom values), which compute
+  the label counts from Batch Quantity and the SKU's packing settings; no more
+  separate custom values per SKU group. Cloning a SKU copies its packing
+  settings.
+
+### Changed
+
+- Windchill script steps table: columns reordered to Label, Action, Element,
+  Value; Element/Value inputs only appear when the action uses them (Close
+  window has none); the Wait (s) column is removed — the app waits up to
+  30 seconds for each element (120 seconds for Click to download); insert a
+  Pause (s) step to wait longer. The header row stays visible while scrolling.
+- The **What's new** dialog follows the language selected in the app.
+
 ## [1.4.3] - 2026-11-29
 
 ### Thêm

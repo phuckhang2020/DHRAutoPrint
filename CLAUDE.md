@@ -33,12 +33,12 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 | `src/versions.rs` | Đọc file export Windchill (xlsx/csv, tự tìm dòng tiêu đề, đoán dấu phân cách), `revision("B.3")="B"`, so sánh revision, `check()` trước khi in. |
 | `src/translate.rs` | `detect` (có dấu tiếng Việt → vi), `translate` gọi Google Translate (`translate_a/single?client=gtx`) qua `net::get_text`; lệnh `translate_text`. Chỉ dùng cho tên Loại giá trị tùy chỉnh. |
 | `src/net.rs` | `download(url, path, timeout)` / `get_text` qua PowerShell `Invoke-WebRequest` (proxy/credential mặc định Windows, URL qua biến môi trường); dùng cho dịch và cập nhật. |
-| `src/update.rs` | Tự cập nhật từ GitHub Releases (`releases/latest`, asset **bắt buộc** tên `DHRAutoPrint-vX.Y.Z-windows-x64.zip` chứa `dhr_auto_print.exe`): `compare_versions`, `parse_release`, `extract_exe`, `replace_exe` (đổi exe đang chạy thành `.old.exe`, chép exe mới), `cleanup` khi khởi động (trả `true` nếu còn `.old.exe` = vừa cập nhật → `AppState.just_updated`). Lệnh `app_version`, `check_update`, `install_update` (mở lại exe rồi `app.exit`), `whats_new` (`{version, notes, updated}`; `notes` = `release_notes(CHANGELOG, version)`, CHANGELOG nhúng bằng `include_str!` nên phải viết mục `## [x.y.z]` trước khi build). JS: `renderVersionBadge`/`checkUpdate`/`installUpdate` ở `#version-badge` chân sidebar; `whatsNewOnStart` hiện `showWhatsNew` khi `updated` hoặc khác `localStorage["dhr.lastVersion"]`; bấm dòng tên app (`whats-new`) để xem lại; `notesHtml` render Markdown tối giản. |
+| `src/update.rs` | Tự cập nhật từ GitHub Releases (`releases/latest`, asset **bắt buộc** tên `DHRAutoPrint-vX.Y.Z-windows-x64.zip` chứa `dhr_auto_print.exe`): `compare_versions`, `parse_release`, `extract_exe`, `replace_exe` (đổi exe đang chạy thành `.old.exe`, chép exe mới), `cleanup` khi khởi động (trả `true` nếu còn `.old.exe` = vừa cập nhật → `AppState.just_updated`). Lệnh `app_version`, `check_update`, `install_update` (mở lại exe rồi `app.exit`), `whats_new(lang)` (`{version, notes, updated}`; `notes` = `release_notes(CHANGELOG, version, english)`, CHANGELOG nhúng bằng `include_str!` nên phải viết mục `## [x.y.z]` trước khi build; mỗi mục viết phần tiếng Việt, dòng `<!-- en -->`, rồi phần tiếng Anh — thiếu phần EN thì hiện VI). JS: `renderVersionBadge`/`checkUpdate`/`installUpdate` ở `#version-badge` chân sidebar; `whatsNewOnStart` hiện `showWhatsNew` khi `updated` hoặc khác `localStorage["dhr.lastVersion"]`; bấm dòng tên app (`whats-new`) để xem lại; `notesHtml` render Markdown tối giản. |
 | `src/storage.rs` | SQLite: cấu hình JSON + revision chống ghi đè. |
 | `src/i18n.rs` | `tr!("VI", "EN", args)` cho mọi thông báo backend; `set_english`. |
 | `web/app.js`, `web/i18n.js`, `web/index.html` | UI thuần JS (render bằng template string, luôn `e()`/`escapeHtml`), chuỗi giao diện qua `t(key)`; từ điển `[vi, en]` trong `i18n.js`. Hướng dẫn chỉ hiện qua `infoButton(keys)`/`infoText(text, copy)` (popover `#info-pop`), không viết đoạn `help` tĩnh; danh sách cuộn `.scroll-list[data-rows=N]` + `fitLists()`; tab Dung dịch/Windchill dùng `sectionLayout` (`state.solSection`/`windchillSection`). |
 
-## Mô hình dữ liệu ánh xạ (18 nguồn)
+## Mô hình dữ liệu ánh xạ (20 nguồn)
 
 `text`, `number` (giá trị cố định ở `argument`), `batch`, `sub_batch` (Sub
 Batch Number đầy đủ), `sub_batch_text` (hậu tố sau `<batch>-`), `mixing_batch`
@@ -48,7 +48,10 @@ sub-batch của batch), `issue_date`,
 `custom` (`argument` = tên trong `Settings.custom_values`), `sku_revision`
 (revision Released của SKU từ dữ liệu phiên bản; `prepare(..., versions)`, thiếu → lỗi),
 `line` (chuyền từ ký tự trong số lot), `solution_quantity`, `water_quantity`
-(`argument` = tên dung dịch trong bảng Buffer; T = Batch quantity; thiếu dữ liệu → lỗi).
+(`argument` = tên dung dịch trong bảng Buffer; T = Batch quantity; thiếu dữ liệu → lỗi),
+`alu_label`/`carton_label` (token `{Alu Label}`/`{Carton Label}`; `Sku.packing: Packing
+{ kits_per_bag K, bags_per_carton P, alu_buffer, carton_buffer }`, buffer trống = 1:
+Alu = ROUNDUP(BQ/(K×P)×buffer)×P, Carton = ROUNDUP(BQ/K×buffer); thiếu K/P → lỗi; JS `packingField`).
 Token dung dịch `{Solution X}`/`{Water X}`: `config::token_source` ↔ `tokenSource` trong `app.js`.
 `jobs::SourceContext` gom ngữ cảnh cho `source_value` và giá trị tùy chỉnh.
 `Mapping.cell` nhận ô `A1` hoặc vùng `A1:D3` (`parse_target`, tối đa

@@ -1285,14 +1285,16 @@ struct WhatsNew {
     updated: bool,
 }
 
-/// Mục CHANGELOG của phiên bản đang chạy cho hộp thoại "Có gì mới".
+/// Mục CHANGELOG của phiên bản đang chạy cho hộp thoại "Có gì mới", theo ngôn ngữ
+/// giao diện (`lang`; thiếu thì theo ngôn ngữ backend).
 #[tauri::command]
-fn whats_new(state: tauri::State<'_, AppState>) -> WhatsNew {
+fn whats_new(state: tauri::State<'_, AppState>, lang: Option<String>) -> WhatsNew {
     use dhr_auto_print::update;
     let version = update::current_version();
+    let english = lang.map_or_else(i18n::is_english, |lang| lang == "en");
     WhatsNew {
         version,
-        notes: update::release_notes(update::CHANGELOG, version).unwrap_or_default(),
+        notes: update::release_notes(update::CHANGELOG, version, english).unwrap_or_default(),
         updated: state.just_updated.swap(false, Ordering::AcqRel),
     }
 }

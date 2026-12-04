@@ -281,11 +281,37 @@ struct SourceContext<'a> {
 
 impl SourceContext<'_> {
     /// Lượng dung dịch của batch (T = Batch quantity, chuyền lấy từ số lot).
+    fn batch_quantity(&self) -> Result<f64, String> {
+        number(input_value(&self.batch.rows[0], "Batch quantity", true)?)?
+            .parse()
+            .map_err(|_| tr!("Batch quantity không hợp lệ", "Invalid Batch quantity"))
+    }
+
+    /// Số nhãn túi nhôm / carton theo thông số đóng gói của SKU.
+    fn labels(&self, kind: &str) -> Result<f64, String> {
+        let code = &self.batch.sku;
+        let sku = self
+            .settings
+            .skus
+            .iter()
+            .find(|s| &s.code == code)
+            .ok_or_else(|| {
+                tr!(
+                    "SKU {code} chưa được cấu hình",
+                    "SKU {code} is not configured"
+                )
+            })?;
+        let quantity = self.batch_quantity()?;
+        if kind == "alu_label" {
+            sku.packing.alu_labels(code, quantity)
+        } else {
+            sku.packing.carton_labels(code, quantity)
+        }
+    }
+
     fn solution_amount(&self, solution: &str) -> Result<(String, f64), String> {
         let batch = self.batch;
-        let quantity: f64 = number(input_value(&batch.rows[0], "Batch quantity", true)?)?
-            .parse()
-            .map_err(|_| tr!("Batch quantity không hợp lệ", "Invalid Batch quantity"))?;
+        let quantity = self.batch_quantity()?;
         let c = self
             .settings
             .solutions
@@ -307,6 +333,7 @@ impl SourceContext<'_> {
         "batch" => Resolved::Text(batch.number.clone()),
         "line" => Resolved::Text(self.settings.solutions.line_of_lot(&batch.number)?),
         "solution_quantity" => Resolved::Number(format_number(self.solution_amount(argument)?.1)),
+        "alu_label" | "carton_label" => Resolved::Number(format_number(self.labels(kind)?)),
         "water_quantity" => {
             let (line, amount) = self.solution_amount(argument)?;
             Resolved::Number(format_number(
@@ -950,6 +977,7 @@ mod tests {
                     }],
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
             custom_values: [
                 ("Buffer", "={Batch Quantity}*5%"),
@@ -1226,6 +1254,7 @@ mod tests {
                     }],
                     ..Default::default()
                 }],
+                ..Default::default()
             }],
             custom_values: vec![CustomValue {
                 name: "Mix".into(),
@@ -1269,5 +1298,29 @@ mod tests {
         config.skus[0].documents[0].versions[0].mappings[1].argument = "SOL1".into();
         config.custom_values[0].expression = "{Solution SOL9}".into();
         assert!(config.validate_draft().is_err());
+
+        // Nhãn túi nhôm / carton theo thông số đóng gói của SKU (Batch quantity 10500).
+        config.custom_values[0].expression = "{Alu Label}/{Carton Label}".into();
+        config.skus[0].documents[0].versions[0].mappings = vec![
+            map("B1", "alu_label", ""),
+            map("B2", "carton_label", ""),
+            map("B3", "custom", "Mix"),
+        ];
+        let error = prepare(&config, 1, &batches("261125A151"), today, &[]).unwrap_err();
+        assert!(error.contains("51XY456E01"), "{error}");
+        config.skus[0].packing = crate::config::Packing {
+            kits_per_bag: Some(8),
+            bags_per_carton: Some(2),
+            alu_buffer: Some(0.99),
+            carton_buffer: Some(0.99),
+        };
+        let plan = prepare(&config, 1, &batches("261125A151"), today, &[]).unwrap();
+        let value = |cell: &str| {
+            let w = plan.jobs[0].writes.iter().find(|w| w.cell == cell).unwrap();
+            (w.kind.clone(), w.value.clone())
+        };
+        assert_eq!(value("B1"), ("number".into(), "1300".into()));
+        assert_eq!(value("B2"), ("number".into(), "1300".into()));
+        assert_eq!(value("B3"), ("text".into(), "1300/1300".into()));
     }
 }
