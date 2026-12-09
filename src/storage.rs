@@ -239,6 +239,94 @@ pub fn load_versions(
     Ok((rows, status))
 }
 
+/// Dữ liệu phiên bản của một loại, dùng cho sao lưu / khôi phục.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VersionSet {
+    pub rows: Vec<DocVersion>,
+    pub fetched_at: Option<String>,
+    pub source: String,
+}
+
+pub fn export_versions(db: &Connection, kind: VersionKind) -> Result<VersionSet, String> {
+    let (rows, status) = load_versions(db, kind)?;
+    Ok(VersionSet {
+        rows,
+        fetched_at: status.fetched_at,
+        source: status.source,
+    })
+}
+
+/// Khôi phục từ bản sao lưu: thay toàn bộ cấu hình và dữ liệu phiên bản trong một
+/// giao dịch. Revision tăng lên để bản nháp đang mở ở cửa sổ khác không ghi đè được.
+pub fn restore(
+    db: &mut Connection,
+    settings: &Settings,
+    versions: &[(VersionKind, VersionSet)],
+) -> Result<SavedSettings, String> {
+    settings.validate_draft()?;
+    let error = |e: rusqlite::Error| {
+        tr!(
+            "Không khôi phục được cấu hình: {e}",
+            "Could not restore the configuration: {e}"
+        )
+    };
+    let data = serde_json::to_string(settings).map_err(|e| {
+        tr!(
+            "Không mã hóa được cấu hình: {e}",
+            "Could not encode the configuration: {e}"
+        )
+    })?;
+    let tx = db.transaction().map_err(error)?;
+    let current: Option<i64> = tx
+        .query_row("SELECT revision FROM settings WHERE id=1", [], |row| {
+            row.get(0)
+        })
+        .optional()
+        .map_err(error)?;
+    let revision = current.unwrap_or(0).checked_add(1).ok_or(tr!(
+        "Số phiên bản cấu hình vượt giới hạn",
+        "The configuration revision number exceeded its limit"
+    ))?;
+    tx.execute("INSERT INTO settings (id, revision, data) VALUES (1, ?1, ?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision, data=excluded.data", params![revision, data])
+        .map_err(error)?;
+    for (kind, set) in versions {
+        let kind = kind.as_str();
+        tx.execute("DELETE FROM doc_versions WHERE kind = ?1", [kind])
+            .map_err(error)?;
+        tx.execute("DELETE FROM version_sources WHERE kind = ?1", [kind])
+            .map_err(error)?;
+        {
+            let mut insert = tx
+                .prepare("INSERT INTO doc_versions (number, version, revision, state, kind) VALUES (?1, ?2, ?3, ?4, ?5)")
+                .map_err(error)?;
+            for row in &set.rows {
+                insert
+                    .execute(params![
+                        row.number,
+                        row.version,
+                        row.revision,
+                        row.state,
+                        kind
+                    ])
+                    .map_err(error)?;
+            }
+        }
+        if let Some(fetched_at) = &set.fetched_at {
+            tx.execute(
+                "INSERT INTO version_sources (kind, fetched_at, source) VALUES (?1, ?2, ?3)",
+                params![kind, fetched_at, set.source],
+            )
+            .map_err(error)?;
+        }
+    }
+    tx.commit().map_err(error)?;
+    Ok(SavedSettings {
+        revision,
+        settings: settings.clone(),
+    })
+}
+
 /// Một dòng nhật ký hoạt động.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogEntry {
@@ -339,6 +427,48 @@ mod tests {
         assert_eq!(saved.revision, 1);
         assert!(save(&mut db, &first).is_err());
         assert_eq!(load(&db).unwrap().revision, 1);
+    }
+
+    #[test]
+    fn restore_replaces_settings_and_versions() {
+        let mut db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        let empty = load(&db).unwrap();
+        let first = save(&mut db, &empty).unwrap();
+        save_versions(&mut db, VersionKind::Document, &[], "2026-01-01", "old").unwrap();
+        let mut settings = Settings::default();
+        settings.automation.export_folder = r"D:\X".into();
+        let sku = VersionSet {
+            rows: vec![DocVersion {
+                number: "N1".into(),
+                version: "A.1".into(),
+                revision: "A".into(),
+                state: "Released".into(),
+            }],
+            fetched_at: Some("2026-12-01 08:00".into()),
+            source: "file.xlsx".into(),
+        };
+        let restored = restore(
+            &mut db,
+            &settings,
+            &[
+                (VersionKind::Sku, sku.clone()),
+                (VersionKind::Document, VersionSet::default()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(restored.revision, first.revision + 1);
+        assert_eq!(
+            load(&db).unwrap().settings.automation.export_folder,
+            r"D:\X"
+        );
+        // Bản nháp cũ không ghi đè được cấu hình vừa khôi phục.
+        assert!(save(&mut db, &first).is_err());
+        assert_eq!(export_versions(&db, VersionKind::Sku).unwrap(), sku);
+        assert_eq!(
+            export_versions(&db, VersionKind::Document).unwrap(),
+            VersionSet::default()
+        );
     }
 
     #[test]

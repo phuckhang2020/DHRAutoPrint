@@ -3,6 +3,29 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.4.5] - 2026-12-10
+
+### Thêm
+
+- Mục **Sao Lưu & Khôi Phục** trên thanh bên trái để chuyển cấu hình sang máy mới:
+  một file `.dhrbak` gồm toàn bộ cấu hình, dữ liệu phiên bản và các file
+  template đang dùng. Khi khôi phục, chọn thư mục đặt template trên máy mới; app
+  chép template, giữ cấu trúc thư mục con và tự sửa đường dẫn trong cấu hình.
+  File template trùng tên nhưng khác nội dung: chọn ghi đè hoặc giữ file hiện
+  có. Dữ liệu cũ được tự sao một bản trước khi khôi phục.
+
+<!-- en -->
+
+### Added
+
+- **Backup & Restore** page in the sidebar to move the configuration to a new
+  computer: one `.dhrbak` file with all settings, the version data and the
+  template files in use. When restoring, choose the template folder on the new
+  computer; the app copies the templates, keeps the sub-folder structure and
+  updates the paths in the settings. If a template with the same name but
+  different content already exists, choose to overwrite it or keep it. The
+  current data is copied before restoring.
+
 ## [1.4.4] - 2026-12-05
 
 ### Thêm

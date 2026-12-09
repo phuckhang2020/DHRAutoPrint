@@ -242,6 +242,24 @@ nhập dữ liệu, xem trước, in, xuất PDF, Windchill, quyết định khi
 mới) kèm thời gian, tên người dùng Windows và kết quả. Lọc nhanh 24 giờ / 7 ngày /
 30 ngày, hoặc theo một ngày / khoảng ngày, và theo người dùng.
 
+## Sao lưu và chuyển sang máy mới
+
+Mục **Sao Lưu & Khôi Phục** (EN: Backup & Restore) trên thanh bên trái:
+
+1. Ở máy cũ: lưu cấu hình, bấm **Tạo file sao lưu…** và chọn nơi lưu file
+   `.dhrbak`. File gồm toàn bộ cấu hình, dữ liệu phiên bản và mọi file template
+   đang được cấu hình. Nhật ký hoạt động và tuỳ chọn riêng của máy (máy in đã
+   chọn, ngôn ngữ, giao diện) không được sao lưu.
+2. Chép file `.dhrbak` và `dhr_auto_print.exe` sang máy mới.
+3. Ở máy mới: **Chọn file sao lưu…**, chọn thư mục đặt template, bấm
+   **Khôi phục**. Template được chép vào thư mục đó, giữ nguyên cấu trúc thư mục
+   con, và đường dẫn trong cấu hình được sửa theo. Nếu file template đã có nhưng
+   khác nội dung, app hỏi ghi đè hay giữ file hiện có.
+
+Khôi phục thay toàn bộ cấu hình trên máy đang dùng. Trước khi khôi phục, app tự
+sao dữ liệu hiện tại thành `dhr.sqlite3.before-restore-<thời điểm>` trong thư mục
+dữ liệu của app (`%APPDATA%\com.dhrautoprint.desktop`).
+
 ## Nhập dữ liệu và in
 
 1. **Nhập dữ liệu:** chọn file `.xlsx` có một worksheet, hoặc dán bảng từ

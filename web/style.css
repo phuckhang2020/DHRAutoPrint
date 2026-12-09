@@ -266,3 +266,5 @@ label.field > span { display: inline-flex; align-items: center; }
 .status-dot.muted { background: var(--muted); box-shadow: none; }
 #version-badge { align-items: flex-start; }
 #version-badge .status-dot { margin-top: 4px; flex: none; }
+#dialog-description { white-space: pre-line; }
+.banner ul { margin: 6px 0 0; padding-left: 18px; }

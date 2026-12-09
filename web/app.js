@@ -15,6 +15,7 @@ const state = {
   versionStatus: null, automationRunning: false, progress: null, compiled: {},
   versionTables: { sku: null, document: null }, vfilter: { sku: { text: "" }, document: { text: "", status: "" } }, autoMark: "", autoUpdating: false, versionTab: "sku",
   log: { preset: "24h", from: "", to: "", user: "", page: null, loading: false, error: "" },
+  backup: { created: null, info: null, dest: "", result: null },
   skuFilter: "", customFilter: { text: "", kind: "" }, solSection: "general", windchillSection: "connect",
   update: { status: "checking", current: "", info: null, error: "" },
   solFilter: {}, trial: { sku: "", lot: "", quantity: "", results: null },
@@ -902,6 +903,74 @@ function logPage() {
     <p class="help">${e(count)}</p></div>`;
 }
 
+// Danh sách template thiếu (không có trên máy cũ khi sao lưu): giữ đường dẫn cũ trong cấu hình.
+function backupMissing(missing) {
+  if (!missing?.length) return "";
+  const shown = missing.slice(0, 8).map((path) => `<li class="code">${e(path)}</li>`).join("");
+  const more = missing.length > 8 ? `<li>${e(t("backup.more", { count: missing.length - 8 }))}</li>` : "";
+  return `<div class="banner">${e(t("backup.missing", { count: missing.length }))}<ul>${shown}${more}</ul></div>`;
+}
+
+function backupPage() {
+  const b = state.backup;
+  const busy = state.working ? "disabled" : "";
+  const created = b.created ? `<div class="banner info">${e(t("backup.created", { skus: b.created.sku_count, templates: b.created.template_count }))}<div class="code">${e(b.created.path)}</div></div>${backupMissing(b.created.missing)}` : "";
+  const info = b.info;
+  const details = info ? `<div class="banner info">${e(t("backup.fileInfo", { date: info.created_at, version: info.app_version, skus: info.sku_count, templates: info.template_count }))}<div class="code">${e(info.path)}</div></div>
+    ${info.root ? `<p class="help">${e(t("backup.oldRoot"))} <span class="code">${e(info.root)}</span></p>` : ""}
+    ${backupMissing(info.missing)}
+    <div class="field">${e(t("backup.dest"))}${infoButton("backup.destText")}
+      <div class="actions">${button(t("backup.pickDest"), "backup-dest", "secondary small", busy)}<span class="code">${e(b.dest || t("backup.noDest"))}</span></div></div>
+    <div class="actions">${button(state.working ? t("backup.restoring") : t("backup.restore"), "backup-restore", "primary", b.dest && !state.working ? "" : "disabled")}</div>` : "";
+  const r = b.result;
+  const result = r ? `<div class="banner info">${e(t("backup.restored", { written: r.templates.written, unchanged: r.templates.unchanged }))}${r.db_copy ? `<div>${e(t("backup.dbCopy"))} <span class="code">${e(r.db_copy)}</span></div>` : ""}</div>
+    ${r.templates.conflicts.length ? `<div class="banner">${e(t("backup.conflictsDone", { count: r.templates.conflicts.length }))}</div>` : ""}
+    ${backupMissing(r.missing)}` : "";
+  return `${heading(t("backup.kicker"), t("page.backup"), t("backup.description"))}
+    <div class="grid cols-2">
+    <div class="card stack"><div class="card-heading"><div><h2>${e(t("backup.exportTitle"))}${infoButton("backup.exportText")}</h2></div></div>
+      <p class="help">${e(t("backup.exportHelp"))}</p>
+      <div class="actions">${button(t("backup.export"), "backup-export", "primary", busy)}</div>${created}</div>
+    <div class="card stack"><div class="card-heading"><div><h2>${e(t("backup.restoreTitle"))}${infoButton("backup.restoreText")}</h2></div></div>
+      <p class="help">${e(t("backup.restoreHelp"))}</p>
+      <div class="actions">${button(t("backup.pick"), "backup-pick", "secondary", busy)}</div>${details}${result}</div>
+  </div>`;
+}
+
+async function exportBackup() {
+  if (state.dirty) throw t("backup.saveFirst");
+  state.working = true; render();
+  try {
+    const info = await invoke("export_backup");
+    if (info) { state.backup.created = info; toast(t("backup.createdToast")); }
+  } finally { state.working = false; }
+}
+
+async function restoreBackup() {
+  const b = state.backup;
+  if (!b.info || !b.dest) return;
+  const confirm = t("backup.confirm", { dest: b.dest }) + (state.dirty ? ` ${t("backup.confirmDirty")}` : "");
+  if (await choice(t("backup.confirmTitle"), confirm, [["restore", t("backup.restore")]]) !== "restore") return;
+  const conflicts = await invoke("backup_conflicts", { path: b.info.path, dest: b.dest });
+  let overwrite = false;
+  if (conflicts.length) {
+    const list = conflicts.slice(0, 5).join("\n") + (conflicts.length > 5 ? `\n${t("backup.more", { count: conflicts.length - 5 })}` : "");
+    const answer = await choice(t("backup.conflictTitle"), t("backup.conflictText", { count: conflicts.length, list }), [["keep", t("backup.keep")], ["overwrite", t("backup.overwrite")]]);
+    if (answer === "cancel") return;
+    overwrite = answer === "overwrite";
+  }
+  state.working = true; render();
+  try {
+    const result = await invoke("restore_backup", { path: b.info.path, dest: b.dest, overwrite });
+    state.settings = result.saved.settings; state.persistedSettings = structuredClone(result.saved.settings); state.revision = result.saved.revision; state.dirty = false;
+    state.versionTables = { sku: null, document: null }; state.autoMark = ""; state.templateSheets = {};
+    state.sku = 0; resetDocSelection(); resetQueue();
+    b.result = result;
+    toast(t("backup.restoredToast"));
+    await refreshVersionStatus();
+  } finally { state.working = false; }
+}
+
 function overview() {
   const docs = state.settings.skus.reduce((sum, sku) => sum + sku.documents.length, 0);
   const pending = state.settings.skus.reduce((sum, sku) => sum + sku.documents.filter((doc) => !doc.active_version).length, 0);
@@ -1488,7 +1557,7 @@ function render() {
   const view = `${state.page}|${state.tab}`;
   const scrolls = view === renderedView ? saveScrolls(content) : null;
   renderedView = view;
-  content.innerHTML = ({ overview, input: inputPage, queue: queuePage, admin: adminPage, versions: versionsPage })[state.page]();
+  content.innerHTML = ({ overview, input: inputPage, queue: queuePage, admin: adminPage, versions: versionsPage, backup: backupPage })[state.page]();
   fitLayout();
   fitLists(content);
   if (scrolls) restoreScrolls(content, scrolls);
@@ -1573,6 +1642,19 @@ async function action(name, node) {
     case "update-install": await installUpdate(); return;
     case "copy-text": await copyText(node.dataset.copy); return;
     case "tab-log": state.tab = "log"; loadLog(); break;
+    case "backup-export": await exportBackup(); break;
+    case "backup-pick": {
+      const info = await invoke("inspect_backup");
+      if (!info) return;
+      Object.assign(state.backup, { info, dest: "", result: null });
+      break;
+    }
+    case "backup-dest": {
+      const picked = await invoke("pick_template_folder");
+      if (!picked) return;
+      state.backup.dest = picked.path; break;
+    }
+    case "backup-restore": await restoreBackup(); break;
     case "log-refresh": loadLog(); break;
     case "log-preset": state.log.preset = node.dataset.value; state.log.from = ""; state.log.to = ""; loadLog(); break;
     case "update-versions": await updateVersions(node.dataset.kind); break;

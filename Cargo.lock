@@ -763,7 +763,7 @@ dependencies = [
 
 [[package]]
 name = "dhr_auto_print"
-version = "1.4.4"
+version = "1.4.5"
 dependencies = [
  "calamine",
  "chrono",

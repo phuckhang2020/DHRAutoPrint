@@ -3,7 +3,7 @@
 use dhr_auto_print::automation::runner::{self, Vars};
 use dhr_auto_print::config::{ExportColumns, Script, VersionKind};
 use dhr_auto_print::tr;
-use dhr_auto_print::{domain, excel, i18n, input, jobs, solution, storage, versions};
+use dhr_auto_print::{backup, domain, excel, i18n, input, jobs, solution, storage, versions};
 use serde::Serialize;
 use std::sync::{
     Mutex,
@@ -82,14 +82,207 @@ fn import_paste_run(
     input::from_tsv(&text).and_then(domain::group_rows)
 }
 
-fn database(app: &tauri::AppHandle) -> Result<rusqlite::Connection, String> {
+fn database_file(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     let path = app.path().app_data_dir().map_err(|e| {
         tr!(
             "Không xác định được thư mục dữ liệu: {e}",
             "Cannot determine the data folder: {e}"
         )
     })?;
-    storage::open(&path.join("dhr.sqlite3"))
+    Ok(path.join("dhr.sqlite3"))
+}
+
+fn database(app: &tauri::AppHandle) -> Result<rusqlite::Connection, String> {
+    storage::open(&database_file(app)?)
+}
+
+#[derive(Serialize)]
+struct BackupInfo {
+    path: String,
+    app_version: String,
+    created_at: String,
+    root: String,
+    sku_count: usize,
+    template_count: usize,
+    missing: Vec<String>,
+}
+
+fn backup_info(path: &std::path::Path, manifest: &backup::Manifest, skus: usize) -> BackupInfo {
+    let files: std::collections::BTreeSet<&str> = manifest
+        .templates
+        .iter()
+        .map(|t| t.relative.as_str())
+        .collect();
+    BackupInfo {
+        path: path.to_string_lossy().into_owned(),
+        app_version: manifest.app_version.clone(),
+        created_at: manifest.created_at.clone(),
+        root: manifest.root.clone(),
+        sku_count: skus,
+        template_count: files.len(),
+        missing: manifest.missing.clone(),
+    }
+}
+
+fn export_backup_run(
+    app: &tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<BackupInfo>, String> {
+    let _operation = operation(&state)?;
+    let name = format!(
+        "DHRAutoPrint-backup-{}.{}",
+        chrono::Local::now().format("%Y%m%d"),
+        backup::EXTENSION
+    );
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("DHR Auto Print backup", &[backup::EXTENSION])
+        .set_file_name(name)
+        .save_file()
+    else {
+        return Ok(None);
+    };
+    let (settings, versions) = {
+        let db = database(app)?;
+        let saved = storage::load(&db)?;
+        let versions = backup::VersionData {
+            sku: storage::export_versions(&db, VersionKind::Sku)?,
+            document: storage::export_versions(&db, VersionKind::Document)?,
+        };
+        (saved.settings, versions)
+    };
+    let created_at = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
+    let manifest = backup::create(
+        &path,
+        &settings,
+        &versions,
+        env!("CARGO_PKG_VERSION"),
+        &created_at,
+    )?;
+    Ok(Some(backup_info(&path, &manifest, settings.skus.len())))
+}
+
+#[tauri::command(async)]
+fn export_backup(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<BackupInfo>, String> {
+    let result = export_backup_run(&app, state);
+    log_result(&app, "export_backup", &result, |info| {
+        info.as_ref().map(|info| {
+            format!(
+                "{} · {} SKU · {} template",
+                info.path, info.sku_count, info.template_count
+            )
+        })
+    });
+    result
+}
+
+#[tauri::command(async)]
+fn inspect_backup() -> Result<Option<BackupInfo>, String> {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("DHR Auto Print backup", &[backup::EXTENSION])
+        .pick_file()
+    else {
+        return Ok(None);
+    };
+    let backup = backup::read(&path)?;
+    Ok(Some(backup_info(
+        &path,
+        &backup.manifest,
+        backup.settings.skus.len(),
+    )))
+}
+
+fn restore_dest(dest: &str) -> Result<std::path::PathBuf, String> {
+    let dest = std::path::PathBuf::from(dest.trim());
+    if !dest.is_absolute() {
+        return Err(tr!(
+            "Hãy chọn thư mục đặt template",
+            "Choose the folder for the templates"
+        ));
+    }
+    Ok(dest)
+}
+
+/// Kiểm tra trước khi khôi phục: các template đã có ở thư mục đích nhưng khác nội dung.
+#[tauri::command(async)]
+fn backup_conflicts(path: String, dest: String) -> Result<Vec<String>, String> {
+    let path = std::path::Path::new(&path);
+    let backup = backup::read(path)?;
+    Ok(backup::restore_templates(path, &backup.manifest, &restore_dest(&dest)?, None)?.conflicts)
+}
+
+#[derive(Serialize)]
+struct RestoreResult {
+    saved: storage::SavedSettings,
+    templates: backup::TemplateResult,
+    missing: Vec<String>,
+    db_copy: String,
+}
+
+fn restore_backup_run(
+    app: &tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+    dest: String,
+    overwrite: bool,
+) -> Result<RestoreResult, String> {
+    let _operation = operation(&state)?;
+    let path = std::path::Path::new(&path);
+    let dest = restore_dest(&dest)?;
+    let backup::Backup {
+        manifest,
+        mut settings,
+        versions,
+    } = backup::read(path)?;
+    // Giữ lại cơ sở dữ liệu hiện tại để có thể quay lại nếu cần.
+    let file = database_file(app)?;
+    let db_copy = file.with_file_name(format!(
+        "dhr.sqlite3.before-restore-{}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    if file.is_file() {
+        std::fs::copy(&file, &db_copy).map_err(|e| {
+            tr!(
+                "Không sao lưu được dữ liệu hiện tại: {e}",
+                "Could not back up the current data: {e}"
+            )
+        })?;
+    }
+    let templates = backup::restore_templates(path, &manifest, &dest, Some(overwrite))?;
+    backup::rewrite_paths(&mut settings, &manifest, &dest);
+    let saved = storage::restore(&mut database(app)?, &settings, &versions.into_list())?;
+    invalidate(&state)?;
+    Ok(RestoreResult {
+        saved,
+        templates,
+        missing: manifest.missing,
+        db_copy: if file.is_file() {
+            db_copy.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        },
+    })
+}
+
+#[tauri::command(async)]
+fn restore_backup(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    path: String,
+    dest: String,
+    overwrite: bool,
+) -> Result<RestoreResult, String> {
+    let source = path.clone();
+    let result = restore_backup_run(&app, state, path, dest, overwrite);
+    log_result(&app, "restore_backup", &result, |r| {
+        Some(format!(
+            "{source} · revision {} · {} template",
+            r.saved.revision, r.templates.written
+        ))
+    });
+    result
 }
 
 #[tauri::command]
@@ -1379,7 +1572,11 @@ fn main() {
             app_version,
             check_update,
             install_update,
-            whats_new
+            whats_new,
+            export_backup,
+            inspect_backup,
+            backup_conflicts,
+            restore_backup
         ])
         .run(tauri::generate_context!())
         .expect("Không thể khởi động DHR Auto Print");
