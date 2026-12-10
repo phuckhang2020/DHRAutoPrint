@@ -3,6 +3,47 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.4.6] - 2026-12-11
+
+### Sửa lỗi
+
+- Số nhãn **Alu Label** và **Carton Label** bị tính đổi chỗ cho nhau. Nay
+  Alu = ROUNDUP(BQ / Kit/túi × Buffer túi nhôm, 0) và
+  Carton = ROUNDUP(BQ / (Kit/túi × Túi/thùng) × Buffer carton, 0) × 2
+  (2 nhãn/thùng).
+- In 2 mặt báo lỗi `Exception setting "ActivePrinter": 0x800A03EC` dù máy in có
+  hỗ trợ.
+- Tổng số trang (`&N`) đôi khi lớn hơn số trang thật (vd "32 of 34"): app đếm
+  lại số trang cho đến khi ổn định, và đếm lại một lần nữa ngay trước khi
+  in/xuất PDF. Nếu khác, app đánh số lại và hiện cảnh báo.
+
+### Thay đổi
+
+- Cấu hình version tài liệu: "Bắt buộc kiểm tra version trong template" đổi
+  thành **Kiểm tra Version**, "In 2 mặt" đổi thành **Tuỳ chọn in**. Worksheet
+  kiểm tra, Ô kiểm tra và Tuỳ chọn in nằm gọn trên cùng một hàng.
+
+<!-- en -->
+
+### Fixed
+
+- The **Alu Label** and **Carton Label** counts were swapped. Now
+  Alu = ROUNDUP(BQ / Kits per bag × Alu buffer, 0) and
+  Carton = ROUNDUP(BQ / (Kits per bag × Bags per carton) × Carton buffer, 0) × 2
+  (2 labels per carton).
+- Duplex printing failed with `Exception setting "ActivePrinter": 0x800A03EC`
+  even on printers that support it.
+- The total page count (`&N`) was sometimes larger than the real number of pages
+  (e.g. "32 of 34"). The app now recounts until the count is stable, then counts
+  once more right before printing or exporting the PDF. If the count differs,
+  it renumbers the pages and shows a warning.
+
+### Changed
+
+- Document version settings: "Require version check in the template" is now
+  **Check version**, and "Duplex printing" is now **Print options**. The check
+  worksheet, check cell and print options fit on one row.
+
 ## [1.4.5] - 2026-12-10
 
 ### Thêm

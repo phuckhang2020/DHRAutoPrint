@@ -227,6 +227,13 @@ label.field > span { display: inline-flex; align-items: center; }
 .check-row .check { min-height: 40px; justify-self: start; }
 .check-row .check span { flex: 0 1 auto; }
 .form-grid.four + .check-row { margin-top: 14px; }
+/* Kiểm tra Version + Tuỳ chọn in trên một hàng; ô vừa nội dung */
+.version-row { display: flex; flex-wrap: wrap; align-items: end; gap: 14px; margin-top: 14px; }
+.version-row .check { min-height: 40px; flex: none; }
+.version-row .check-sheet { flex: 0 1 23%; min-width: 150px; }
+.version-row .fit { flex: none; width: max-content; }
+.version-row .fit > input, .version-row .fit > select { width: auto; min-width: 100%; }
+.version-row .fit > .cell-input { width: calc(9ch + 24px); }
 .page-head h1 { display: flex; align-items: center; }
 /* Hai cột Quản trị cuộn riêng, vừa khít cửa sổ */
 .admin-layout { height: calc(100vh - var(--layout-top, 0px) - var(--layout-extra, 0px)); min-height: 360px; }

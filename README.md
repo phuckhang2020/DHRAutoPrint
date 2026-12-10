@@ -65,7 +65,7 @@ mã nguồn cần đóng ứng dụng và build lại.
    từ template hoặc từ một bản đã chỉnh tay (không đọc khổ giấy); có thể đọc
    luôn định dạng của các ô ánh xạ (font, cỡ chữ, đậm/nghiêng/gạch chân, màu
    chữ, number format, căn lề, xuống dòng).
-   **In 2 mặt** (theo version tài liệu): *Theo template / máy in*, *1 mặt*,
+   **Tuỳ chọn in** (in 2 mặt, theo version tài liệu): *Theo template / máy in*, *1 mặt*,
    *2 mặt – lật cạnh dài* hoặc *2 mặt – lật cạnh ngắn*. Khác với việc chọn in
    2 mặt rồi lưu trong template (chỉ đúng với máy in đã chọn lúc lưu), thiết
    lập này áp lên mọi máy in: khi in, ứng dụng đặt tạm thiết lập máy in của
@@ -96,7 +96,7 @@ mã nguồn cần đóng ứng dụng và build lại.
    | SKU Revision | Revision có hiệu lực của SKU trong dữ liệu Windchill (vd `C.33 (Design)` → `C`); thiếu thì không cho in |
    | Line | Chuyền lấy từ số lot (xem *Dung dịch & lượng nước*) |
    | Solution Quantity / Water Quantity | Lượng dung dịch / lượng nước của dung dịch được chọn ở cột giá trị |
-   | Alu Label / Carton Label | Số nhãn túi nhôm / nhãn carton tính từ `Batch quantity` và thông số **Đóng gói** của SKU (kit/túi nhôm K, túi nhôm/thùng P, buffer; trống = 1): Alu = ROUNDUP(BQ/(K×P)×buffer)×P, Carton = ROUNDUP(BQ/K×buffer) |
+   | Alu Label / Carton Label | Số nhãn túi nhôm / nhãn carton tính từ `Batch quantity` và thông số **Đóng gói** của SKU (kit/túi nhôm K, túi nhôm/thùng P, buffer; trống = 1): Alu = ROUNDUP(BQ/K×buffer), Carton = ROUNDUP(BQ/(K×P)×buffer)×2 (2 nhãn/thùng) |
 
    Các nguồn Sub-Batch (và Custom dùng sub-batch) cần thứ tự sub-batch. Với các worksheet cùng format
    (vd mỗi sheet là một sub-batch), cấu hình ánh xạ cho một sheet rồi dùng

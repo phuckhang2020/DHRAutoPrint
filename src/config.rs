@@ -389,6 +389,9 @@ pub struct Packing {
     pub carton_buffer: Option<f64>,
 }
 
+/// Số nhãn carton dán trên mỗi thùng.
+const CARTON_LABELS_PER_CARTON: f64 = 2.0;
+
 /// ROUNDUP(x, 0) của Excel; bỏ sai số dấu phẩy động (vd 99.00000000000001 → 99).
 fn round_up(value: f64) -> f64 {
     ((value * 1e9).round() / 1e9).ceil()
@@ -424,8 +427,14 @@ impl Packing {
         })
     }
 
-    /// Nhãn túi nhôm = ROUNDUP(BQ / (kit/túi × túi/thùng) × buffer, 0) × túi/thùng.
+    /// Nhãn túi nhôm = ROUNDUP(BQ / kit/túi × buffer, 0).
     pub fn alu_labels(&self, sku: &str, quantity: f64) -> Result<f64, String> {
+        let kits = self.kits(sku)?;
+        Ok(round_up(quantity / kits * self.alu_buffer.unwrap_or(1.0)))
+    }
+
+    /// Nhãn carton = ROUNDUP(BQ / (kit/túi × túi/thùng) × buffer, 0) × 2 nhãn/thùng.
+    pub fn carton_labels(&self, sku: &str, quantity: f64) -> Result<f64, String> {
         let kits = self.kits(sku)?;
         let bags = self.bags_per_carton.map(f64::from).ok_or_else(|| {
             tr!(
@@ -433,15 +442,10 @@ impl Packing {
                 "SKU {sku} has no aluminium bags per carton set (SKU settings → Packing)"
             )
         })?;
-        Ok(round_up(quantity / (kits * bags) * self.alu_buffer.unwrap_or(1.0)) * bags)
-    }
-
-    /// Nhãn carton = ROUNDUP(BQ / kit/túi × buffer, 0).
-    pub fn carton_labels(&self, sku: &str, quantity: f64) -> Result<f64, String> {
-        let kits = self.kits(sku)?;
-        Ok(round_up(
-            quantity / kits * self.carton_buffer.unwrap_or(1.0),
-        ))
+        Ok(
+            round_up(quantity / (kits * bags) * self.carton_buffer.unwrap_or(1.0))
+                * CARTON_LABELS_PER_CARTON,
+        )
     }
 }
 
@@ -1324,15 +1328,29 @@ mod tests {
             carton_buffer: None,
             ..packing.clone()
         };
-        assert_eq!(plain.alu_labels("S", 1000.0).unwrap(), 126.0);
-        assert_eq!(plain.carton_labels("S", 1000.0).unwrap(), 125.0);
+        assert_eq!(plain.alu_labels("S", 1000.0).unwrap(), 125.0);
+        assert_eq!(plain.carton_labels("S", 1000.0).unwrap(), 126.0);
+        // 3 kit/túi, 8 túi/thùng: Alu = ROUNDUP(BQ/3×0.99), Carton = ROUNDUP(BQ/24×0.99)×2.
+        let real = Packing {
+            kits_per_bag: Some(3),
+            bags_per_carton: Some(8),
+            alu_buffer: Some(0.99),
+            carton_buffer: Some(0.99),
+        };
+        assert_eq!(real.alu_labels("S", 7195.0).unwrap(), 2375.0);
+        assert_eq!(real.carton_labels("S", 7195.0).unwrap(), 594.0);
         let no_bags = Packing {
             bags_per_carton: None,
             ..packing.clone()
         };
-        assert!(no_bags.alu_labels("S", 1000.0).unwrap_err().contains("S"));
-        assert_eq!(no_bags.carton_labels("S", 1000.0).unwrap(), 124.0);
-        assert!(Packing::default().carton_labels("S", 1000.0).is_err());
+        assert!(
+            no_bags
+                .carton_labels("S", 1000.0)
+                .unwrap_err()
+                .contains("S")
+        );
+        assert_eq!(no_bags.alu_labels("S", 1000.0).unwrap(), 124.0);
+        assert!(Packing::default().alu_labels("S", 1000.0).is_err());
         assert!(packing.validate().is_ok());
         for bad in [
             Packing {

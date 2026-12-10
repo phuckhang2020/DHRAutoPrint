@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $result = @{ ok = $false; phase = 'prepare'; printer = ''; printer_supported = $false; printer_warning = ''; sent = @(); pages = @(); warnings = @(); current = ''; error = '' }
@@ -131,18 +131,34 @@ function Test-PageCodes([string]$text) { ($text -replace '&&', '') -match '&[PpN
 # Đếm số trang in của một sheet. Excel phân trang "lười": sheet chưa từng được kích hoạt
 # (nhất là khi máy in mặc định là máy in mạng) có thể trả 0, nên khi đó kích hoạt sheet và
 # bật Page Break Preview để buộc phân trang rồi đếm lại. Trả -1 nếu vẫn không đếm được.
+function Read-PageCount($ws) {
+    try {
+        $ps = $ws.PageSetup
+        # Đọc thiết lập trước để Excel áp xong các thay đổi PageSetup đang chờ.
+        $null = $ps.Zoom; $null = $ps.FitToPagesWide; $null = $ps.FitToPagesTall
+        [int]$ps.Pages.Count
+    } catch { 0 }
+}
+# Excel phân trang bất đồng bộ: Pages.Count đọc ngay sau khi đổi thiết lập trang có thể còn là
+# kết quả phân trang cũ. Chỉ nhận khi hai lần đọc liên tiếp trùng nhau; nếu không ổn định
+# hoặc = 0 thì kích hoạt sheet và hỏi GET.DOCUMENT(50) (số trang sẽ in của sheet đang chọn).
 function Get-PageCount($ws) {
+    $previous = Read-PageCount $ws
+    for ($i = 0; $i -lt 5; $i++) {
+        Start-Sleep -Milliseconds 150
+        $count = Read-PageCount $ws
+        if ($count -gt 0 -and $count -eq $previous) { return $count }
+        $previous = $count
+    }
     $count = 0
-    try { $count = [int]$ws.PageSetup.Pages.Count } catch { $count = 0 }
-    if ($count -gt 0) { return $count }
     $window = $null
     try {
         [void]$ws.Activate()
-        $window = $excel.ActiveWindow
-        $window.View = 2
-        try { $count = [int]$ws.PageSetup.Pages.Count } catch { $count = 0 }
+        $count = [int]$excel.ExecuteExcel4Macro('GET.DOCUMENT(50)')
         if ($count -le 0) {
-            $count = ([int]$ws.HPageBreaks.Count + 1) * ([int]$ws.VPageBreaks.Count + 1)
+            $window = $excel.ActiveWindow
+            $window.View = 2
+            $count = Read-PageCount $ws
         }
     } catch {
         $count = 0
@@ -151,22 +167,28 @@ function Get-PageCount($ws) {
     }
     if ($count -gt 0) { $count } else { -1 }
 }
-function Set-PageNumbers($book, $job) {
-    $counts = @()
-    $active = $book.ActiveSheet
+$headerNames = 'LeftHeader', 'CenterHeader', 'RightHeader', 'LeftFooter', 'CenterFooter', 'RightFooter'
+# Header/footer gốc (trước khi thay &N) của các sheet trong tài liệu, theo từng sheet:
+# khoá "main.<tên>", "even.<tên>", "first.<tên>" → text.
+function Get-HeaderTexts($book, $job) {
+    $all = @()
     foreach ($sheet in $job.sheets) {
-        $count = Get-PageCount $book.Worksheets.Item([string]$sheet)
-        $counts += $count
-        $result.pages += [pscustomobject]@{ batch = [string]$job.batch; document = [string]$job.document; sheet = [string]$sheet; count = $count }
+        $ps = $book.Worksheets.Item([string]$sheet).PageSetup
+        $texts = @{}
+        foreach ($name in $headerNames) { $texts["main.$name"] = [string]$ps.$name }
+        if ($ps.OddAndEvenPagesHeaderFooter) {
+            foreach ($name in $headerNames) { $texts["even.$name"] = [string]$ps.EvenPage.$name.Text }
+        }
+        if ($ps.DifferentFirstPageHeaderFooter) {
+            foreach ($name in $headerNames) { $texts["first.$name"] = [string]$ps.FirstPage.$name.Text }
+        }
+        $all += , $texts
     }
-    # Trả lại sheet đang chọn ban đầu (Get-PageCount có thể đã kích hoạt sheet khác).
-    if ($null -ne $active) { try { [void]$active.Activate() } catch { } }
-    if (@($counts | Where-Object { $_ -le 0 }).Count) {
-        $result.warnings += (T "Không đếm được số trang của $($job.document); số trang in theo template." "Could not count the pages of $($job.document); page numbers follow the template.")
-        return
-    }
+    , $all
+}
+# Gán số trang bắt đầu của từng sheet và thay &N bằng tổng số trang (từ text gốc).
+function Write-PageNumbers($book, $job, $counts, $texts) {
     $total = ($counts | Measure-Object -Sum).Sum
-    $names = 'LeftHeader', 'CenterHeader', 'RightHeader', 'LeftFooter', 'CenterFooter', 'RightFooter'
     $communication = $true
     try { $excel.PrintCommunication = $false } catch { $communication = $false }
     try {
@@ -174,18 +196,15 @@ function Set-PageNumbers($book, $job) {
         for ($i = 0; $i -lt $counts.Count; $i++) {
             $ps = $book.Worksheets.Item([string]$job.sheets[$i]).PageSetup
             $ps.FirstPageNumber = $offset + 1
-            foreach ($name in $names) {
-                $text = [string]$ps.$name
-                if (Test-PageCodes $text) { $ps.$name = Set-TotalPages $text $total }
-            }
-            $extra = @()
-            if ($ps.OddAndEvenPagesHeaderFooter) { $extra += $ps.EvenPage }
-            if ($ps.DifferentFirstPageHeaderFooter) { $extra += $ps.FirstPage }
-            foreach ($page in $extra) {
-                foreach ($name in $names) {
-                    $part = $page.$name
-                    $text = [string]$part.Text
-                    if (Test-PageCodes $text) { $part.Text = Set-TotalPages $text $total }
+            foreach ($key in $texts[$i].Keys) {
+                $text = [string]$texts[$i][$key]
+                if (-not (Test-PageCodes $text)) { continue }
+                $part, $name = $key.Split('.')
+                $value = Set-TotalPages $text $total
+                switch ($part) {
+                    'main' { $ps.$name = $value }
+                    'even' { $ps.EvenPage.$name.Text = $value }
+                    'first' { $ps.FirstPage.$name.Text = $value }
                 }
             }
             $offset += $counts[$i]
@@ -193,6 +212,42 @@ function Set-PageNumbers($book, $job) {
     } finally {
         if ($communication) { $excel.PrintCommunication = $true }
     }
+}
+function Get-JobPageCounts($book, $job) {
+    $counts = @()
+    $active = $book.ActiveSheet
+    foreach ($sheet in $job.sheets) { $counts += Get-PageCount $book.Worksheets.Item([string]$sheet) }
+    # Trả lại sheet đang chọn ban đầu (Get-PageCount có thể đã kích hoạt sheet khác).
+    if ($null -ne $active) { try { [void]$active.Activate() } catch { } }
+    , $counts
+}
+# Số trang đã dùng để đánh số của từng bản sao (pha chuẩn bị) cùng header/footer gốc.
+$script:pageNumbers = @{}
+function Set-PageNumbers($book, $job) {
+    $counts = Get-JobPageCounts $book $job
+    for ($i = 0; $i -lt $counts.Count; $i++) {
+        $result.pages += [pscustomobject]@{ batch = [string]$job.batch; document = [string]$job.document; sheet = [string]$job.sheets[$i]; count = $counts[$i] }
+    }
+    if (@($counts | Where-Object { $_ -le 0 }).Count) {
+        $result.warnings += (T "Không đếm được số trang của $($job.document); số trang in theo template." "Could not count the pages of $($job.document); page numbers follow the template.")
+        return
+    }
+    $texts = Get-HeaderTexts $book $job
+    $script:pageNumbers[[string]$job.copy] = @{ counts = $counts; texts = $texts }
+    Write-PageNumbers $book $job $counts $texts
+}
+# Ngay trước khi in/xuất PDF: đếm lại số trang trên bản sao vừa mở; nếu khác lần đếm ở pha
+# chuẩn bị thì đánh số lại (chỉ trong bộ nhớ) để tổng &N khớp số trang thật.
+function Confirm-PageNumbers($book, $job) {
+    $saved = $script:pageNumbers[[string]$job.copy]
+    if ($null -eq $saved) { return }
+    $counts = Get-JobPageCounts $book $job
+    if (@($counts | Where-Object { $_ -le 0 }).Count) { return }
+    if (($counts -join ',') -eq ($saved.counts -join ',')) { return }
+    Write-PageNumbers $book $job $counts $saved.texts
+    $before = ($saved.counts | Measure-Object -Sum).Sum
+    $after = ($counts | Measure-Object -Sum).Sum
+    $result.warnings += (T "$($job.batch) / $($job.document): số trang đếm lại khi in khác lần đầu ($before → $after); đã đánh số lại theo $after trang." "$($job.batch) / $($job.document): the page count at print time differs from the first count ($before → $after); page numbers were redone for $after pages.")
 }
 # In 2 mặt: đổi DEVMODE mặc định theo người dùng của máy in (PRINTER_INFO_9, không cần quyền
 # admin, không đổi cấu hình máy in dùng chung) rồi khôi phục khi kết thúc.
@@ -309,7 +364,17 @@ function Set-JobDuplex($job) {
     }
     $script:duplexCurrent = [string]$job.duplex
     # Chọn lại máy in để Excel đọc lại DEVMODE vừa đặt.
-    $excel.ActivePrinter = $result.printer
+    try {
+        Set-ExcelPrinter $result.printer
+    } catch {
+        throw (T "Excel không chọn lại được máy in '$($result.printer)' sau khi đặt in 2 mặt: $($_.Exception.Message)" "Excel could not reselect printer '$($result.printer)' after setting duplex: $($_.Exception.Message)")
+    }
+}
+# Excel chỉ cho đổi ActivePrinter khi đang có workbook mở: mở tạm một workbook trắng nếu cần.
+function Set-ExcelPrinter([string]$name) {
+    if ([int]$excel.Workbooks.Count -gt 0) { $excel.ActivePrinter = $name; return }
+    $blank = $excel.Workbooks.Add()
+    try { $excel.ActivePrinter = $name } finally { [void]$blank.Close($false) }
 }
 function Restore-Duplex {
     if (-not $script:duplexSaved) { return }
@@ -470,6 +535,8 @@ try {
             $result.current = "$($job.batch) / $($job.document) / " + (T 'mở bản sao' 'opening copy')
             Set-JobDuplex $job
             $book = $excel.Workbooks.Open([string]$job.copy, 0, $true)
+            $result.current = "$($job.batch) / $($job.document) / " + (T 'đánh số trang' 'page numbers')
+            Confirm-PageNumbers $book $job
             # In mọi sheet của tài liệu trong một lệnh in, giống Xuất PDF.
             $result.current = "$($job.batch) / $($job.document)"
             Select-JobSheets $book $job
@@ -484,6 +551,7 @@ try {
         foreach ($job in $request.jobs) {
             $result.current = "$($job.batch) / $($job.document) / " + (T 'xuất PDF' 'exporting PDF')
             $book = $excel.Workbooks.Open([string]$job.copy, 0, $true)
+            Confirm-PageNumbers $book $job
             Select-JobSheets $book $job
             $file = [string]$pdfFiles[$job.copy]
             [void]$excel.ActiveSheet.ExportAsFixedFormat(0, $file)

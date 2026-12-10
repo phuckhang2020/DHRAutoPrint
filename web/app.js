@@ -1024,10 +1024,10 @@ function queuePage() {
   let result = "";
   if (state.printResult?.pdf) {
     const r = state.printResult;
-    result = `<div class="banner ${r.ok ? "info" : "error"}"><strong>${e(r.ok ? t("queue.pdfOk", { count: r.sent.length }) : t("queue.pdfFailed"))}</strong><br>${e(t("queue.folder"))} <span class="code">${e(r.folder)}</span>${r.error ? `<br>${e(r.error)}` : ""}${r.current && !r.ok ? `<br>${e(t("queue.processing"))} ${e(r.current)}` : ""}${r.sent.length ? `<br>${r.sent.map((file) => e(file)).join("<br>")}` : ""}</div>`;
+    result = `<div class="banner ${r.ok ? "info" : "error"}"><strong>${e(r.ok ? t("queue.pdfOk", { count: r.sent.length }) : t("queue.pdfFailed"))}</strong><br>${e(t("queue.folder"))} <span class="code">${e(r.folder)}</span>${r.error ? `<br>${e(r.error)}` : ""}${r.current && !r.ok ? `<br>${e(t("queue.processing"))} ${e(r.current)}` : ""}${r.sent.length ? `<br>${r.sent.map((file) => e(file)).join("<br>")}` : ""}</div>${resultWarnings(r)}`;
   } else if (state.printResult) {
     const r = state.printResult;
-    result = `<div class="banner ${r.ok ? "info" : "error"}"><strong>${e(r.ok ? t("queue.printOk") : t("queue.printFailed"))}</strong><br>${e(r.error || t("queue.printNote"))}${r.current ? `<br>${e(t("queue.processing"))} ${e(r.current)}` : ""}<br>${e(t("queue.sent"))} ${r.sent.length ? e(r.sent.join("; ")) : e(t("queue.noneSent"))}${!r.ok && r.phase === "print" ? `<br>${e(t("queue.checkQueue"))}` : ""}</div>`;
+    result = `<div class="banner ${r.ok ? "info" : "error"}"><strong>${e(r.ok ? t("queue.printOk") : t("queue.printFailed"))}</strong><br>${e(r.error || t("queue.printNote"))}${r.current ? `<br>${e(t("queue.processing"))} ${e(r.current)}` : ""}<br>${e(t("queue.sent"))} ${r.sent.length ? e(r.sent.join("; ")) : e(t("queue.noneSent"))}${!r.ok && r.phase === "print" ? `<br>${e(t("queue.checkQueue"))}` : ""}</div>${resultWarnings(r)}`;
   }
   const preview = state.preview;
   const previewBody = preview ? `<div id="preview-result">
@@ -1190,10 +1190,10 @@ function skuDetails() {
       ${field(t("sku.activeVersion"), "doc", "active_version", doc.active_version, { options: doc.versions.filter((x) => x.version).map((x) => [x.version, x.version]), placeholder: t("sku.notChosen") })}
       ${v ? field(t("version.name"), "version", "version", v.version, { placeholder: t("version.namePlaceholder"), readonly: versionLocked }) : ""}
       ${v ? field(t("version.sublots"), "version", "max_sublots", v.max_sublots ?? "", { type: "number", min: 1, placeholder: t("version.sublotsPlaceholder") }) : ""}</div>` : `<div class="banner">${e(t("doc.noVersions"))}</div>`;
-  const checkBlock = v ? `<div class="form-grid three check-row"><label class="check"><input type="checkbox" data-scope="version" data-field="check_version" ${v.check_version ? "checked" : ""}> <span>${e(t("version.checkVersion"))}${infoButton("version.checkVersionHelp")}</span></label>
-      <label class="field">${e(t("version.checkSheet"))}${sheetControl(sheets, 'data-scope="version" data-field="version_sheet"', v.version_sheet, t("version.checkSheet"))}</label>
-      ${field(t("version.checkCell"), "version", "version_cell", v.version_cell, { placeholder: t("version.checkCellPlaceholder") })}</div>
-    <div class="form-grid three"><label class="field"><span>${e(t("version.duplex"))}${infoButton("version.duplexHelp")}</span><select data-scope="version" data-field="duplex">${selectOptions([["", t("version.duplexTemplate")], ["simplex", t("version.duplexSimplex")], ["long", t("version.duplexLong")], ["short", t("version.duplexShort")]], v.duplex || "")}</select></label></div>` : "";
+  const checkBlock = v ? `<div class="version-row"><label class="check"><input type="checkbox" data-scope="version" data-field="check_version" ${v.check_version ? "checked" : ""}> <span>${e(t("version.checkVersion"))}${infoButton("version.checkVersionHelp")}</span></label>
+      <label class="field check-sheet">${e(t("version.checkSheet"))}${sheetControl(sheets, 'data-scope="version" data-field="version_sheet"', v.version_sheet, t("version.checkSheet"))}</label>
+      <label class="field fit">${e(t("version.checkCell"))}<input class="cell-input" data-scope="version" data-field="version_cell" value="${e(v.version_cell)}" placeholder="${e(t("version.checkCellPlaceholder"))}"></label>
+      <label class="field fit"><span>${e(t("version.duplex"))}${infoButton("version.duplexHelp")}</span><select data-scope="version" data-field="duplex">${selectOptions([["", t("version.duplexTemplate")], ["simplex", t("version.duplexSimplex")], ["long", t("version.duplexLong")], ["short", t("version.duplexShort")]], v.duplex || "")}</select></label></div>` : "";
   return `<div class="stack">${skuCard}
     <div class="card"><div class="card-heading"><div><h2>${e(t("doc.title", { number: doc.number }))}${infoButton("doc.text")}</h2></div><div class="actions">${button(t("doc.clone"), "clone-doc", "secondary small")}${button(t("doc.delete"), "delete-doc", "danger small")}</div></div>
       <div class="form-grid three">${field("Document number", "doc", "number", doc.number)}${field(t("doc.name"), "doc", "name", doc.name)}
@@ -1581,6 +1581,8 @@ async function saveSettings() {
     resetQueue();
   } finally { state.working = false; }
 }
+// Cảnh báo của lần in/xuất PDF (vd đã đánh số trang lại khi in).
+function resultWarnings(r) { return (r.warnings || []).map((warning) => `<div class="banner">${e(warning)}</div>`).join(""); }
 function resetQueue() { state.preview = null; state.printResult = null; }
 function resetDocSelection() { state.doc = 0; state.version = 0; }
 function indexOf(button) { return Number(button.dataset.index); }

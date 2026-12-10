@@ -52,7 +52,7 @@ sub-batch của batch), `issue_date`,
 (`argument` = tên dung dịch trong bảng Buffer; T = Batch quantity; thiếu dữ liệu → lỗi),
 `alu_label`/`carton_label` (token `{Alu Label}`/`{Carton Label}`; `Sku.packing: Packing
 { kits_per_bag K, bags_per_carton P, alu_buffer, carton_buffer }`, buffer trống = 1:
-Alu = ROUNDUP(BQ/(K×P)×buffer)×P, Carton = ROUNDUP(BQ/K×buffer); thiếu K/P → lỗi; JS `packingField`).
+Alu = ROUNDUP(BQ/K×buffer), Carton = ROUNDUP(BQ/(K×P)×buffer)×2 (`CARTON_LABELS_PER_CARTON`); thiếu K (cả hai)/P (Carton) → lỗi; JS `packingField`).
 Token dung dịch `{Solution X}`/`{Water X}`: `config::token_source` ↔ `tokenSource` trong `app.js`.
 `jobs::SourceContext` gom ngữ cảnh cho `source_value` và giá trị tùy chỉnh.
 `Mapping.cell` nhận ô `A1` hoặc vùng `A1:D3` (`parse_target`, tối đa
@@ -67,9 +67,9 @@ Thiết lập trang: `PrintSheet.page: Option<PageSetup>` (`config.rs`, `serde(d
 → `PrintJob.pages` → `Set-PageSetup` trong `excel.ps1` áp lên bản sao sau khi
 ghi ô (Fit 1 trang ngang + ngắt dòng thủ công đã kiểm chứng Excel giữ ngắt).
 Sau đó `Set-PageNumbers` đếm trang từng sheet bằng `Get-PageCount`
-(`Pages.Count`; nếu ≤ 0 — sheet chưa kích hoạt, máy in mạng — thì Activate +
-Page Break Preview rồi đếm lại; vẫn ≤ 0 → không đổi header), gán `FirstPageNumber` cộng dồn và thay `&N` bằng tổng số trang
-(chỉ trên bản sao) → số trang liên tục cả tài liệu dù Excel/máy in tách lệnh;
+(`Pages.Count` đọc lặp tới khi 2 lần liên tiếp bằng nhau — Excel phân trang bất đồng bộ, từng đếm dư "32 of 34";
+không ổn định/≤ 0 thì Activate + `GET.DOCUMENT(50)`; vẫn ≤ 0 → không đổi header), gán `FirstPageNumber` cộng dồn và thay `&N` bằng tổng số trang
+(chỉ trên bản sao; text gốc lưu ở `$script:pageNumbers`, `Confirm-PageNumbers` đếm lại ngay trước in/PDF, khác thì đánh số lại + cảnh báo) → số trang liên tục cả tài liệu dù Excel/máy in tách lệnh;
 kết quả `pages` → `Preview.pages` + `page_warnings` (`jobs::page_count_warnings`:
 sheet sub-batch lệch số trang). In và PDF đều chọn nhóm sheet (`Select-JobSheets`)
 rồi in/xuất một lần cho mỗi tài liệu.
@@ -78,7 +78,7 @@ In 2 mặt: `DocumentVersion.duplex` (`"" | simplex | long | short`, `DUPLEX_MOD
 (DEVMODE riêng của driver mà template lưu) khỏi bản sao; khi đích là máy in, `excel.ps1`
 (`DhrDuplex` qua `Add-Type`, winspool) kiểm tra `DC_DUPLEX` (không hỗ trợ → lỗi ở cả
 Validate), `Set-JobDuplex` đặt DEVMODE theo người dùng (`PRINTER_INFO_9`) trước khi mở
-bản sao ở cả bước chuẩn bị lẫn in, chọn lại `ActivePrinter`, `Restore-Duplex` khôi phục
+bản sao ở cả bước chuẩn bị lẫn in, chọn lại `ActivePrinter` qua `Set-ExcelPrinter` (mở workbook trắng tạm nếu chưa có workbook — không thì 0x800A03EC), `Restore-Duplex` khôi phục
 trong `finally`. Chưa thử trên máy in 2 mặt thật.
 `page_setup.ps1` chỉ lấy ngắt thủ công (`xlPageBreakManual`) và không đọc khổ
 giấy (Excel trả khổ mặc định của máy in). JS: `parsePageSetup`/`pageSummary`.

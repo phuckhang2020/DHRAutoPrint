@@ -1259,6 +1259,9 @@ fn print_preview(
                 Output::Pdf { folder, .. } => format!("{folder} · {}", r.sent.join("; ")),
                 _ => format!("{} · {}", r.printer, r.sent.join("; ")),
             };
+            if !r.warnings.is_empty() {
+                detail = format!("{detail} · {}", r.warnings.join("; "));
+            }
             if !r.ok {
                 detail = format!("{detail} · {} {}", r.current, r.error);
             }
