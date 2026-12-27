@@ -3,7 +3,9 @@
 use dhr_auto_print::automation::runner::{self, Vars};
 use dhr_auto_print::config::{ExportColumns, Script, VersionKind};
 use dhr_auto_print::tr;
-use dhr_auto_print::{backup, domain, excel, i18n, input, jobs, solution, storage, versions};
+use dhr_auto_print::{
+    backup, date_format, domain, excel, i18n, input, jobs, solution, storage, versions,
+};
 use serde::Serialize;
 use std::sync::{
     Mutex,
@@ -27,6 +29,11 @@ struct CachedPreview {
     printer_supported: bool,
     /// Đã xuất PDF thành công từ bản xem trước này: cho phép in ngay ra máy in thật.
     pdf_exported: bool,
+    batches: Vec<domain::Batch>,
+    /// Lý do in lại (rỗng khi không có tài liệu nào từng được in).
+    reason: String,
+    /// Tài liệu bị chặn vì lệch số trang (chỉ số trong `plan.jobs`).
+    blocked: Vec<excel::BlockedJob>,
 }
 
 struct Operation<'a>(&'a AtomicBool);
@@ -389,6 +396,50 @@ fn read_page_setup(
     excel::read_page_setup(&path, &sheets, &cells.unwrap_or_default()).map(Some)
 }
 
+/// Đếm số trang từng worksheet của template (đã áp thiết lập trang trong cấu hình).
+#[tauri::command(async)]
+fn count_template_pages(
+    state: tauri::State<'_, AppState>,
+    path: String,
+    sheets: Vec<String>,
+    pages: Vec<jobs::SheetPage>,
+) -> Result<Vec<excel::SheetPageCount>, String> {
+    let _operation = operation(&state)?;
+    excel::count_template_pages(std::path::Path::new(&path), &sheets, &pages)
+}
+
+/// Ngày hôm nay theo một định dạng tự do (xem trước trong cấu hình Family).
+#[tauri::command]
+fn preview_date_format(format: String) -> Result<String, String> {
+    date_format::render(chrono::Local::now().date_naive(), &format)
+}
+
+/// Các lần in đã ghi, dùng để in lại.
+#[tauri::command(async)]
+fn print_history(app: tauri::AppHandle, text: String) -> Result<Vec<storage::PrintRun>, String> {
+    storage::print_history(&database(&app)?, &text, 50)
+}
+
+/// Tài liệu trong phạm vi đã từng được in, kèm version và Issue Date của lần đầu.
+fn reprinted(
+    db: &rusqlite::Connection,
+    scope: &[domain::BatchScope],
+) -> Result<Vec<storage::PrintedJob>, String> {
+    let batches: Vec<&str> = scope.iter().map(|s| s.batch.as_str()).collect();
+    Ok(storage::first_printed(db, &batches)?
+        .into_iter()
+        .filter(|p| domain::in_scope(Some(scope), &p.batch, &p.document).is_some())
+        .collect())
+}
+
+#[tauri::command(async)]
+fn reprint_check(
+    app: tauri::AppHandle,
+    scope: Vec<domain::BatchScope>,
+) -> Result<Vec<storage::PrintedJob>, String> {
+    reprinted(&database(&app)?, &scope)
+}
+
 #[tauri::command(async)]
 fn list_printers() -> Result<Vec<excel::Printer>, String> {
     excel::list_printers()
@@ -412,6 +463,8 @@ struct Preview {
     pages: Vec<jobs::SheetPages>,
     /// Cảnh báo về số trang (không đếm được, sheet sub-batch lệch số trang).
     page_warnings: Vec<String>,
+    /// Tài liệu không được in vì số trang thực tế khác số đã khai báo.
+    blocked: Vec<excel::BlockedJob>,
 }
 
 fn preview_plan_run(
@@ -419,12 +472,43 @@ fn preview_plan_run(
     state: tauri::State<'_, AppState>,
     batches: Vec<domain::Batch>,
     target: excel::Target,
+    scope: Vec<domain::BatchScope>,
+    reason: String,
 ) -> Result<Preview, String> {
     let _operation = operation(&state)?;
     invalidate(&state)?;
-    let saved = storage::load(&database(&app)?)?;
-    let (versions, _) = storage::load_versions(&database(&app)?, VersionKind::Sku)?;
-    let plan = jobs::prepare_today(&saved.settings, saved.revision, &batches, &versions)?;
+    let db = database(&app)?;
+    let saved = storage::load(&db)?;
+    let (versions, _) = storage::load_versions(&db, VersionKind::Sku)?;
+    let reason = reason.trim().to_string();
+    let printed = reprinted(&db, &scope)?;
+    if !printed.is_empty() && reason.is_empty() {
+        return Err(tr!(
+            "Có tài liệu đã từng được in; hãy nhập lý do in lại",
+            "Some documents were printed before; enter a reason for reprinting"
+        ));
+    }
+    let mut plan = jobs::prepare_today(
+        &saved.settings,
+        saved.revision,
+        &batches,
+        &versions,
+        Some(&scope),
+    )?;
+    for job in &plan.jobs {
+        if let Some(first) = printed.iter().find(|p| {
+            p.batch == job.batch && p.document == job.document && p.version != job.version
+        }) {
+            plan.warnings.push(tr!(
+                "{} / {}: lần in đầu dùng version {}, lần này dùng version {}.",
+                "{} / {}: first printed with version {}, now using version {}.",
+                job.batch,
+                job.document,
+                first.version,
+                job.version
+            ));
+        }
+    }
     let result = excel::execute(&plan, &target, excel::Mode::Validate)?;
     if !result.ok {
         return Err(format!("{}: {}", result.current, result.error));
@@ -439,6 +523,7 @@ fn preview_plan_run(
         &result.pages,
     ));
     let pages = result.pages;
+    let blocked = result.blocked;
     *state.preview.lock().map_err(|_| {
         tr!(
             "Không lưu được bản xem trước",
@@ -450,6 +535,9 @@ fn preview_plan_run(
         printer: printer.clone(),
         printer_supported,
         pdf_exported: false,
+        batches,
+        reason,
+        blocked: blocked.clone(),
     });
     Ok(Preview {
         plan,
@@ -459,6 +547,7 @@ fn preview_plan_run(
         printer_warning,
         pages,
         page_warnings,
+        blocked,
     })
 }
 
@@ -520,6 +609,9 @@ fn print_preview_run(
             ));
         }
     }
+    if let Some(blocked) = preview.blocked.iter().find(|b| selected.contains(&b.job)) {
+        return Err(blocked.reason.clone());
+    }
     // Bản xem trước PDF được giữ lại để xuất lại hoặc in ngay; lệnh in dùng một lần.
     let preview = if matches!(output, Output::Pdf { .. }) {
         let p = cache.as_ref().ok_or_else(missing)?;
@@ -529,6 +621,9 @@ fn print_preview_run(
             printer: p.printer.clone(),
             printer_supported: p.printer_supported,
             pdf_exported: p.pdf_exported,
+            batches: p.batches.clone(),
+            reason: p.reason.clone(),
+            blocked: p.blocked.clone(),
         }
     } else {
         cache.take().ok_or_else(missing)?
@@ -547,7 +642,7 @@ fn print_preview_run(
         ));
     }
     let plan = jobs::select_jobs(&preview.plan, selected)?;
-    match output {
+    let result = match output {
         Output::Print => excel::execute(
             &plan,
             &preview.target,
@@ -583,7 +678,61 @@ fn print_preview_run(
                 expected_printer: None,
             },
         ),
+    };
+    let mut result = result?;
+    if let Err(error) = record_print(&app, output, &preview, &plan, &result) {
+        // Lệnh in đã gửi: chỉ cảnh báo, không báo lỗi in.
+        result.warnings.push(error);
     }
+    Ok(result)
+}
+
+/// Ghi lịch sử của lệnh in thật; chỉ gồm các tài liệu đã gửi (kể cả khi lỗi giữa chừng).
+fn record_print(
+    app: &tauri::AppHandle,
+    output: &Output,
+    preview: &CachedPreview,
+    plan: &jobs::Plan,
+    result: &excel::ExcelResult,
+) -> Result<(), String> {
+    let kind = match output {
+        Output::Pdf { .. } => return Ok(()),
+        Output::Print => "print",
+        Output::PrintAfterPdf { .. } => "print_after_pdf",
+    };
+    let sent: Vec<storage::PrintedJob> = plan
+        .jobs
+        .iter()
+        .take(result.sent.len())
+        .map(|job| storage::PrintedJob {
+            batch: job.batch.clone(),
+            sku: job.sku.clone(),
+            document: job.document.clone(),
+            version: job.version.clone(),
+            issue_date: job.issue_date.clone(),
+        })
+        .collect();
+    if sent.is_empty() {
+        return Ok(());
+    }
+    storage::add_print_run(
+        &database(app)?,
+        &storage::PrintRun {
+            at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+            user: current_user(),
+            kind: kind.into(),
+            printer: result.printer.clone(),
+            ok: result.ok,
+            reason: preview.reason.clone(),
+            batches: preview
+                .batches
+                .iter()
+                .filter(|b| sent.iter().any(|j| j.batch == b.number))
+                .cloned()
+                .collect(),
+            jobs: sent,
+        },
+    )
 }
 
 // ---------------------------------------------------------------- Windchill
@@ -882,6 +1031,7 @@ fn version_table(
 fn check_versions(
     app: tauri::AppHandle,
     batches: Vec<domain::Batch>,
+    scope: Vec<domain::BatchScope>,
 ) -> Result<versions::VersionCheck, String> {
     let db = database(&app)?;
     let settings = storage::load(&db)?.settings;
@@ -892,6 +1042,7 @@ fn check_versions(
         &rows,
         status.fetched_at.as_deref(),
         &today_text(),
+        Some(&scope),
     ))
 }
 
@@ -1206,7 +1357,12 @@ fn save_settings(
 fn jobs_summary(plan: &jobs::Plan) -> String {
     plan.jobs
         .iter()
-        .map(|j| format!("{} · {} {}", j.batch, j.document, j.version))
+        .map(|j| {
+            format!(
+                "{} · {} {} (Issue Date {})",
+                j.batch, j.document, j.version, j.issue_date
+            )
+        })
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -1217,11 +1373,22 @@ fn preview_plan(
     state: tauri::State<'_, AppState>,
     batches: Vec<domain::Batch>,
     target: excel::Target,
+    scope: Vec<domain::BatchScope>,
+    reason: String,
 ) -> Result<Preview, String> {
-    let result = preview_plan_run(app.clone(), state, batches, target);
+    let note = if reason.trim().is_empty() {
+        String::new()
+    } else {
+        tr!(
+            " · Lý do in lại: {}",
+            " · Reprint reason: {}",
+            reason.trim()
+        )
+    };
+    let result = preview_plan_run(app.clone(), state, batches, target, scope, reason);
     log_result(&app, "preview", &result, |preview| {
         Some(format!(
-            "{} → {}",
+            "{} → {}{note}",
             jobs_summary(&preview.plan),
             preview.printer
         ))
@@ -1550,6 +1717,10 @@ fn main() {
             pick_template_folder,
             template_sheets,
             read_page_setup,
+            count_template_pages,
+            preview_date_format,
+            print_history,
+            reprint_check,
             list_printers,
             pick_pdf_folder,
             preview_plan,

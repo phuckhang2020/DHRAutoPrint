@@ -3,6 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{Settings, VersionKind};
+use crate::domain::Batch;
 use crate::versions::DocVersion;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -42,7 +43,8 @@ fn init(db: &Connection) -> Result<(), String> {
         CREATE TABLE IF NOT EXISTS doc_versions (number TEXT NOT NULL, version TEXT NOT NULL, revision TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'sku');
         CREATE TABLE IF NOT EXISTS version_sources (kind TEXT PRIMARY KEY, fetched_at TEXT NOT NULL, source TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS activity_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, user TEXT NOT NULL, action TEXT NOT NULL, detail TEXT NOT NULL, ok INTEGER NOT NULL);
-        CREATE INDEX IF NOT EXISTS activity_log_at ON activity_log(at);")
+        CREATE INDEX IF NOT EXISTS activity_log_at ON activity_log(at);
+        CREATE TABLE IF NOT EXISTS print_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, user TEXT NOT NULL, kind TEXT NOT NULL, printer TEXT NOT NULL, ok INTEGER NOT NULL, reason TEXT NOT NULL, batches TEXT NOT NULL, jobs TEXT NOT NULL);")
         .map_err(error)?;
     // Bản cũ chỉ có một loại dữ liệu phiên bản (dùng cho SKU): thêm cột `kind`
     // (dòng cũ thành 'sku') và chuyển `version_meta` sang `version_sources`.
@@ -414,9 +416,167 @@ pub fn query_log(
     })
 }
 
+/// Một tài liệu đã gửi in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintedJob {
+    pub batch: String,
+    pub sku: String,
+    pub document: String,
+    pub version: String,
+    /// `YYYY-MM-DD`.
+    pub issue_date: String,
+}
+
+/// Một lần gửi in, kèm dữ liệu batch để in lại không phải nhập lại.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PrintRun {
+    pub at: String,
+    pub user: String,
+    /// `print` | `print_after_pdf`.
+    pub kind: String,
+    pub printer: String,
+    pub ok: bool,
+    /// Lý do in lại (rỗng khi in lần đầu).
+    pub reason: String,
+    pub batches: Vec<Batch>,
+    pub jobs: Vec<PrintedJob>,
+}
+
+pub fn add_print_run(db: &Connection, run: &PrintRun) -> Result<(), String> {
+    let error = |e: String| {
+        tr!(
+            "Không ghi được lịch sử in: {e}",
+            "Could not write the print history: {e}"
+        )
+    };
+    let batches = serde_json::to_string(&run.batches).map_err(|e| error(e.to_string()))?;
+    let jobs = serde_json::to_string(&run.jobs).map_err(|e| error(e.to_string()))?;
+    db.execute(
+        "INSERT INTO print_runs (at, user, kind, printer, ok, reason, batches, jobs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![run.at, run.user, run.kind, run.printer, run.ok, run.reason, batches, jobs],
+    )
+    .map(|_| ())
+    .map_err(|e| error(e.to_string()))
+}
+
+/// Các lần in khớp mọi từ trong `text` (thời gian, người in, batch, SKU, tài liệu, lý do);
+/// mới nhất trước.
+pub fn print_history(db: &Connection, text: &str, limit: usize) -> Result<Vec<PrintRun>, String> {
+    let error = |e: rusqlite::Error| history_error(&e.to_string());
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split_whitespace()
+        .map(Into::into)
+        .collect();
+    let mut statement = db
+        .prepare("SELECT at, user, kind, printer, ok, reason, batches, jobs FROM print_runs ORDER BY id DESC")
+        .map_err(error)?;
+    let mut rows = statement.query([]).map_err(error)?;
+    let mut runs = Vec::new();
+    while let Some(row) = rows.next().map_err(error)? {
+        let get = |i: usize| row.get::<_, String>(i).map_err(error);
+        let (at, user, reason, jobs) = (get(0)?, get(1)?, get(5)?, get(7)?);
+        let haystack = format!("{at} {user} {reason} {jobs}").to_lowercase();
+        if !words.iter().all(|word| haystack.contains(word)) {
+            continue;
+        }
+        runs.push(PrintRun {
+            kind: get(2)?,
+            printer: get(3)?,
+            ok: row.get(4).map_err(error)?,
+            batches: serde_json::from_str(&get(6)?).map_err(|e| history_error(&e.to_string()))?,
+            jobs: serde_json::from_str(&jobs).map_err(|e| history_error(&e.to_string()))?,
+            at,
+            user,
+            reason,
+        });
+        if runs.len() == limit {
+            break;
+        }
+    }
+    Ok(runs)
+}
+
+fn history_error(e: &str) -> String {
+    tr!(
+        "Không đọc được lịch sử in: {e}",
+        "Could not read the print history: {e}"
+    )
+}
+
+/// Lần in **đầu tiên** của từng tài liệu thuộc các batch (để biết Issue Date gốc).
+pub fn first_printed(db: &Connection, batches: &[&str]) -> Result<Vec<PrintedJob>, String> {
+    let error = |e: rusqlite::Error| history_error(&e.to_string());
+    let mut statement = db
+        .prepare("SELECT jobs FROM print_runs ORDER BY id")
+        .map_err(error)?;
+    let mut rows = statement.query([]).map_err(error)?;
+    let mut printed: Vec<PrintedJob> = Vec::new();
+    while let Some(row) = rows.next().map_err(error)? {
+        let jobs: Vec<PrintedJob> = serde_json::from_str(&row.get::<_, String>(0).map_err(error)?)
+            .map_err(|e| history_error(&e.to_string()))?;
+        for job in jobs {
+            if batches.contains(&job.batch.as_str())
+                && !printed
+                    .iter()
+                    .any(|p| p.batch == job.batch && p.document == job.document)
+            {
+                printed.push(job);
+            }
+        }
+    }
+    Ok(printed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stores_print_history_and_finds_first_print() {
+        let db = Connection::open_in_memory().unwrap();
+        init(&db).unwrap();
+        let run = |at: &str, reason: &str, documents: &[&str]| PrintRun {
+            at: at.into(),
+            user: "u".into(),
+            kind: "print".into(),
+            printer: "P".into(),
+            ok: true,
+            reason: reason.into(),
+            batches: vec![Batch {
+                sku: "S".into(),
+                number: "B1".into(),
+                rows: vec![[("Batch Number".to_string(), "B1".into())].into()],
+            }],
+            jobs: documents
+                .iter()
+                .map(|d| PrintedJob {
+                    batch: "B1".into(),
+                    sku: "S".into(),
+                    document: (*d).into(),
+                    version: "A".into(),
+                    issue_date: at[..10].into(),
+                })
+                .collect(),
+        };
+        add_print_run(&db, &run("2026-01-01 08:00:00", "", &["D1"])).unwrap();
+        add_print_run(&db, &run("2026-01-05 08:00:00", "rách giấy", &["D1", "D2"])).unwrap();
+        let first = first_printed(&db, &["B1"]).unwrap();
+        let dates: Vec<_> = first
+            .iter()
+            .map(|p| (p.document.as_str(), p.issue_date.as_str()))
+            .collect();
+        assert_eq!(dates, [("D1", "2026-01-01"), ("D2", "2026-01-05")]);
+        assert!(first_printed(&db, &["B2"]).unwrap().is_empty());
+        let found = print_history(&db, "b1 rách", 10).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].batches[0].rows[0]["Batch Number"].text, "B1");
+        assert_eq!(
+            print_history(&db, "", 10).unwrap()[0].at,
+            "2026-01-05 08:00:00"
+        );
+        assert!(print_history(&db, "2025", 10).unwrap().is_empty());
+    }
 
     #[test]
     fn saves_and_rejects_stale_updates() {

@@ -10,7 +10,7 @@ use calamine::{Reader, open_workbook_auto};
 use serde::{Deserialize, Serialize};
 
 use crate::config::{ExportColumns, Settings, VersionKind};
-use crate::domain::Batch;
+use crate::domain::{Batch, BatchScope, in_scope};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocVersion {
@@ -266,6 +266,7 @@ pub fn check(
     data: &[DocVersion],
     fetched_at: Option<&str>,
     today: &str,
+    scope: Option<&[BatchScope]>,
 ) -> VersionCheck {
     let script = &settings.automation.doc_check;
     let enabled = script.is_configured() || fetched_at.is_some();
@@ -285,7 +286,9 @@ pub fn check(
             continue;
         };
         for doc in &sku.documents {
-            if !seen.insert((sku.code.clone(), doc.number.clone())) {
+            if in_scope(scope, &batch.number, &doc.number).is_none()
+                || !seen.insert((sku.code.clone(), doc.number.clone()))
+            {
                 continue;
             }
             match latest(data, &doc.number, states) {
@@ -523,6 +526,7 @@ mod tests {
             &data,
             Some("2026-11-20 08:00"),
             "2026-11-20",
+            None,
         );
         assert!(result.enabled && !result.stale);
         assert_eq!(result.newer.len(), 1);
@@ -540,9 +544,28 @@ mod tests {
             &data,
             Some("2026-11-19 08:00"),
             "2026-11-20",
+            None,
         );
         assert!(stale.stale);
-        let none = check(&settings, &[batch("B1")], &[], None, "2026-11-20");
+        let none = check(&settings, &[batch("B1")], &[], None, "2026-11-20", None);
+        // Chỉ kiểm tra tài liệu trong phạm vi in.
+        let scope = [BatchScope {
+            batch: "B1".into(),
+            documents: vec![crate::domain::DocumentScope {
+                number: "D2".into(),
+                issue_date: None,
+            }],
+            blank_mixing: false,
+        }];
+        let scoped = check(
+            &settings,
+            &[batch("B1")],
+            &data,
+            Some("2026-11-20 08:00"),
+            "2026-11-20",
+            Some(&scope),
+        );
+        assert!(scoped.newer.is_empty() && scoped.missing.is_empty());
         assert!(!none.enabled && none.newer.is_empty());
 
         let docs = overview(&settings, VersionKind::Document, &data);

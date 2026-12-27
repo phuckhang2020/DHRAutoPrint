@@ -373,6 +373,22 @@ pub struct Sku {
     /// Thông số đóng gói cho nguồn Alu Label / Carton Label.
     #[serde(default)]
     pub packing: Packing,
+    /// Preset: nhóm tài liệu chọn nhanh trước khi kiểm tra.
+    #[serde(default)]
+    pub print_sets: Vec<PrintSet>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintSet {
+    pub name: String,
+    pub documents: Vec<String>,
+    /// Bắt buộc có Mixing Lot; `false` = để trống, ghi tay sau.
+    #[serde(default = "required")]
+    pub require_mixing: bool,
+}
+
+fn required() -> bool {
+    true
 }
 
 /// Thông số đóng gói của SKU (trống = chưa thiết lập; buffer trống = 1).
@@ -477,10 +493,25 @@ pub const DUPLEX_MODES: &[&str] = &["simplex", "long", "short"];
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PrintSheet {
     pub name: String,
+    /// Sub-batch đầu tiên của sheet (từ 0); `None` = sheet chung, luôn được in.
     pub sublot_index: Option<usize>,
+    /// Sub-batch cuối khi một sheet chứa nhiều sub liền mạch; `None` = chỉ một sub.
+    #[serde(default)]
+    pub sublot_last: Option<usize>,
     /// Thiết lập trang áp lên bản sao trước khi in; `None` = theo template.
     #[serde(default)]
     pub page: Option<PageSetup>,
+    /// Số trang in của sheet theo template (`None` = chưa khai báo).
+    #[serde(default)]
+    pub page_count: Option<u32>,
+}
+
+impl PrintSheet {
+    /// Khoảng sub-batch của sheet; `None` = sheet chung.
+    pub fn sublots(&self) -> Option<std::ops::RangeInclusive<usize>> {
+        self.sublot_index
+            .map(|first| first..=self.sublot_last.unwrap_or(first))
+    }
 }
 
 /// Thiết lập trang in lưu trong cấu hình (trường rỗng/`None` = giữ theo template).
@@ -650,6 +681,8 @@ pub const KINDS: &[&str] = &[
     "batch_quantity",
     "sub_batch_quantity",
     "sub_batch_count",
+    "min_sub_batch_quantity",
+    "max_sub_batch_quantity",
     "issue_date",
     "manufacturing_date",
     "expiry_date",
@@ -672,6 +705,8 @@ pub const TOKEN_SOURCES: &[(&str, &str)] = &[
     ("Batch Quantity", "batch_quantity"),
     ("Sub-Batch Quantity", "sub_batch_quantity"),
     ("Sub-Batch Count", "sub_batch_count"),
+    ("Min Sub-Batch Quantity", "min_sub_batch_quantity"),
+    ("Max Sub-Batch Quantity", "max_sub_batch_quantity"),
     ("Issue Date", "issue_date"),
     ("Manufacturing Date", "manufacturing_date"),
     ("Expiry Date", "expiry_date"),
@@ -879,6 +914,10 @@ impl Settings {
             if family.date_format == "yyyy-mm-dd" {
                 family.date_format = "yyyy/mm/dd".into();
             }
+            // Bản cũ dùng một định dạng cho cả đọc lẫn ghi.
+            if family.input_format.is_empty() {
+                family.input_format = family.date_format.clone();
+            }
         }
         let automation = &mut self.automation;
         let legacy = automation.columns.take();
@@ -1057,13 +1096,17 @@ impl Settings {
                     "Family name must not be empty or duplicated"
                 ));
             }
-            if !matches!(
-                family.date_format.as_str(),
-                "dd/mm/yyyy" | "mm/dd/yyyy" | "yyyy/mm/dd"
-            ) {
+            for kind in ["manufacturing_date", "expiry_date"] {
+                crate::date_format::validate(family.output_format(kind))
+                    .map_err(|e| format!("Family {}: {e}", family.name))?;
+            }
+            if !crate::domain::INPUT_FORMATS
+                .iter()
+                .any(|(name, _)| *name == family.input_format())
+            {
                 return Err(tr!(
-                    "Family {}: định dạng ngày không hợp lệ",
-                    "Family {}: invalid date format",
+                    "Family {}: định dạng đọc Planned Date không hợp lệ",
+                    "Family {}: invalid Planned Date input format",
                     family.name
                 ));
             }
@@ -1093,6 +1136,16 @@ impl Settings {
             sku.packing
                 .validate()
                 .map_err(|e| format!("SKU {}: {e}", sku.code))?;
+            let mut sets = HashSet::new();
+            for set in &sku.print_sets {
+                if set.name.trim().is_empty() || !sets.insert(set.name.trim().to_lowercase()) {
+                    return Err(tr!(
+                        "SKU {}: tên Preset trống hoặc trùng",
+                        "SKU {}: Preset name is empty or duplicated",
+                        sku.code
+                    ));
+                }
+            }
             let mut numbers = HashSet::new();
             for doc in &sku.documents {
                 if doc.number.trim().is_empty() || !numbers.insert(&doc.number) {
@@ -1220,6 +1273,24 @@ impl Settings {
                                 "{}: worksheet in trống hoặc trùng",
                                 "{}: print worksheet is empty or duplicated",
                                 doc.number
+                            ));
+                        }
+                        if let Some(last) = sheet.sublot_last
+                            && sheet.sublot_index.is_none_or(|first| last < first)
+                        {
+                            return Err(tr!(
+                                "{} · {}: khoảng sub-batch không hợp lệ",
+                                "{} · {}: invalid sub-batch range",
+                                doc.number,
+                                sheet.name
+                            ));
+                        }
+                        if sheet.page_count.is_some_and(|n| !(1..=1000).contains(&n)) {
+                            return Err(tr!(
+                                "{} · {}: số trang phải từ 1 đến 1000",
+                                "{} · {}: page count must be between 1 and 1000",
+                                doc.number,
+                                sheet.name
                             ));
                         }
                         if let Some(page) = &sheet.page {
@@ -1513,6 +1584,14 @@ mod tests {
                 .unwrap();
         settings.migrate();
         assert_eq!(settings.families[0].date_format, "yyyy/mm/dd");
+        // Định dạng đọc lấy theo cấu hình cũ; đổi định dạng ghi ra không ảnh hưởng việc đọc.
+        assert_eq!(settings.families[0].input_format, "yyyy/mm/dd");
+        settings.families[0].date_format = "dd-mmm-yyyy".into();
+        settings.families[0].expiry_format = "mm/yyyy".into();
+        assert!(settings.validate_draft().is_ok());
+        assert_eq!(settings.families[0].output_format("expiry_date"), "mm/yyyy");
+        settings.families[0].expiry_format = "hh:mm".into();
+        assert!(settings.validate_draft().is_err());
         let ok = CellFormat {
             font_name: "Arial".into(),
             font_size: Some(10.5),
@@ -1625,7 +1704,12 @@ mod tests {
         for page in bad {
             assert!(page.validate().is_err(), "{page:?}");
         }
+        let set: PrintSet = serde_json::from_str(r#"{"name":"P","documents":["D1"]}"#).unwrap();
+        assert!(set.require_mixing);
+        let single: PrintSheet = serde_json::from_str(r#"{"name":"S","sublot_index":2}"#).unwrap();
+        assert_eq!(single.sublots(), Some(2..=2));
         let old: PrintSheet = serde_json::from_str(r#"{"name":"S","sublot_index":null}"#).unwrap();
+        assert_eq!(old.sublots(), None);
         assert!(old.page.is_none());
         let partial: PageSetup = serde_json::from_str(r#"{"fit":"scale","scale":90}"#).unwrap();
         assert!(partial.validate().is_ok());

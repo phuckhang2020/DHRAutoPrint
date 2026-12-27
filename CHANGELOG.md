@@ -3,6 +3,78 @@
 Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên
 bản theo [Semantic Versioning](https://semver.org/lang/vi/).
 
+## [1.5.0] - 2026-12-27
+
+### Tính năng mới
+
+- **Phạm vi in**: trước khi kiểm tra, chọn đúng tài liệu cần in cho từng batch.
+  Tài liệu không chọn được bỏ qua hoàn toàn nên kiểm tra nhanh hơn.
+- **Mixing Lot Require**: bỏ tick khi batch chưa có Mixing Lot (vd DHR dự án);
+  ô Mixing Lot được để trống để ghi tay sau.
+- **Preset**: lưu các tài liệu cần in và lựa chọn Mixing Lot Require của một SKU
+  để dùng lại. Trang mới **Preset đã lưu** để xem, thêm, sửa, xóa.
+- **Nhiều sub-batch trên một worksheet**: cột Sub-batch thứ nhận khoảng liền mạch
+  như `1-2`, `1-4`. App chỉ in các sheet có sub-batch trong dữ liệu; vị trí thừa
+  ghi `N/A`. Sao chép ánh xạ giữ đúng vị trí từng sub-batch.
+- **In lại từ lịch sử** (trang Nhập dữ liệu): tìm lần in cũ, nạp lại dữ liệu rồi
+  chỉ chọn tài liệu cần in lại. In lại bắt buộc nhập lý do và chọn Issue Date là
+  ngày gốc hay hôm nay. Lịch sử bắt đầu ghi từ phiên bản này.
+- **Định dạng ngày tùy ý** cho Family, có định dạng riêng cho hạn dùng, vd
+  `dd-mmm-yyyy`, `mm/yyyy`.
+- **Nguồn Min / Max Sub-Batch Quantity**: số lượng của sub-batch nhỏ nhất / lớn
+  nhất trong batch, dùng làm nguồn ánh xạ hoặc token trong giá trị tùy chỉnh.
+
+### Sửa lỗi
+
+- Tổng số trang vẫn đôi khi sai. Nay số trang của mỗi worksheet được đọc trước
+  từ template (Quản trị → **Đọc số trang**), tổng = cộng số trang các sheet được
+  in. Bước kiểm tra đối chiếu với PDF của tài liệu đã điền; lệch thì tài liệu đó
+  bị chặn in.
+- Nội dung rộng hơn khổ giấy làm Excel tách thêm trang theo chiều ngang: khi đọc
+  số trang, app báo các sheet bị tràn và đề nghị đặt vừa 1 trang ngang.
+
+### Cần làm sau khi cập nhật
+
+- Với mỗi tài liệu in nhiều worksheet: bấm **Đọc số trang** rồi lưu cấu hình.
+  Tài liệu chưa khai báo vẫn in được theo cách đếm cũ, kèm cảnh báo.
+
+<!-- en -->
+
+### Added
+
+- **Print scope**: choose the documents to print for each batch before checking.
+  Documents left out are skipped entirely, so checking is faster.
+- **Mixing Lot Require**: untick it when a batch has no Mixing Lot yet (e.g.
+  project DHRs); the Mixing Lot cells are left blank to fill in by hand.
+- **Presets**: store the documents to print and the Mixing Lot Require choice of a
+  SKU for reuse. The new **Saved Preset** page lists, adds, edits and deletes them.
+- **Several sub-batches on one worksheet**: the Sub-batch no. column accepts a
+  continuous range such as `1-2` or `1-4`. Only sheets with a sub-batch in the data
+  are printed; unused positions show `N/A`. Copying mappings keeps each sub-batch
+  in its position.
+- **Reprint from history** (Import data page): find an earlier print, reload its
+  data and choose only the documents to reprint. A reprint requires a reason and
+  a choice of Issue Date: original or today. History starts with this version.
+- **Custom date formats** for Families, with a separate format for the expiry
+  date, e.g. `dd-mmm-yyyy`, `mm/yyyy`.
+- **Min / Max Sub-Batch Quantity sources**: the quantity of the smallest /
+  largest sub-batch in the batch, as a mapping source or a custom-value token.
+
+### Fixed
+
+- The total page count could still be wrong. The page count of each worksheet is
+  now read from the template in advance (Settings → **Read page counts**) and the
+  total is the sum over the printed sheets. The check compares it with a PDF of
+  the filled document; a document that differs is blocked from printing.
+- Content wider than the paper made Excel split pages sideways: when reading page
+  counts, the app lists the affected sheets and offers to fit them to 1 page wide.
+
+### After updating
+
+- For each document that prints several worksheets, click **Read page counts**
+  and save the settings. Documents without declared counts still print using the
+  old counting method, with a warning.
+
 ## [1.4.6] - 2026-12-11
 
 ### Sửa lỗi

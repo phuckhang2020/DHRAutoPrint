@@ -1,6 +1,7 @@
 pub mod automation;
 pub mod backup;
 pub mod config;
+pub mod date_format;
 pub mod domain;
 #[cfg(windows)]
 pub mod excel;

@@ -1,8 +1,8 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 # Đọc thiết lập trang của các worksheet từ một bản sao workbook (chỉ đọc, không lưu).
-$result = @{ ok = $false; sheets = @(); missing = @(); warnings = @(); formats = @(); error = '' }
+$result = @{ ok = $false; sheets = @(); missing = @(); warnings = @(); formats = @(); overflow = @(); error = '' }
 $excel = $null
 $book = $null
 $script:english = $false
@@ -39,6 +39,20 @@ try {
     $excel.AutomationSecurity = 3
     $book = $excel.Workbooks.Open([string]$request.path, 0, $true)
     $names = @($book.Worksheets | ForEach-Object { [string]$_.Name })
+    if ($request.count_pages) {
+        # Đếm số trang: áp thiết lập trang trong cấu hình rồi xuất từng sheet ra "<n>.pdf".
+        for ($i = 0; $i -lt @($request.sheets).Count; $i++) {
+            $name = [string]@($request.sheets)[$i]
+            if ($names -notcontains $name) { $result.missing += $name; continue }
+            $ws = $book.Worksheets.Item($name)
+            $page = @($request.pages | Where-Object { $null -ne $_ -and $_.sheet -eq $name })
+            if ($page.Count) { Set-PageSetup $ws $page[0].setup }
+            # Ngắt cột tự động (xlPageBreakAutomatic = -4105): nội dung rộng hơn khổ giấy.
+            if (@($ws.VPageBreaks | Where-Object { $_.Type -eq -4105 }).Count) { $result.overflow += $name }
+            [void]$ws.ExportAsFixedFormat(0, (Join-Path ([System.IO.Path]::GetDirectoryName([string]$request.path)) "$i.pdf"))
+        }
+        $request.sheets = @()
+    }
     foreach ($name in @($request.sheets)) {
         if ($names -notcontains [string]$name) { $result.missing += [string]$name; continue }
         $ws = $book.Worksheets.Item([string]$name)

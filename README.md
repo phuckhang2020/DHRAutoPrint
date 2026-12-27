@@ -89,6 +89,7 @@ mã nguồn cần đóng ứng dụng và build lại.
    | Batch Quantity | Cột `Batch quantity` (số) |
    | Sub-Batch Quantity | Cột `Sub Batch Quantity` của sub-batch tương ứng (số) |
    | Sub-Batch Count | Số sub-batch của batch (số) |
+   | Min / Max Sub-Batch Quantity | `Sub Batch Quantity` nhỏ nhất / lớn nhất trong các sub-batch của batch (số) |
    | Issue Date | Ngày in; giữ định dạng ngày có sẵn của ô trong template (ô General/Text dùng định dạng của family; Number format trong Định dạng ô của ánh xạ được ưu tiên) |
    | Manufacturing Date / Expiry Date | Ngày sản xuất (`Planned Date`) / hạn dùng theo family |
    | Formulas | Công thức Excel, bắt đầu bằng `=` |

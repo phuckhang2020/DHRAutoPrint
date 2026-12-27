@@ -28,7 +28,7 @@ function Set-CellValue($cell, $write) {
             }
         }
         'formula' { $cell.Formula = [string]$write.value }
-        'clear' { [void]$cell.ClearContents() }
+        'clear' { [void]$cell.MergeArea.ClearContents() }
         default { throw (T "Loại dữ liệu không hợp lệ: $($write.kind)" "Invalid data type: $($write.kind)") }
     }
 }
@@ -64,42 +64,6 @@ function Set-AreaStyle($range, $style, [string]$kind) {
     switch ([string]$style.h_align) { 'left' { $range.HorizontalAlignment = -4131 } 'center' { $range.HorizontalAlignment = -4108 } 'right' { $range.HorizontalAlignment = -4152 } 'justify' { $range.HorizontalAlignment = -4130 } }
     switch ([string]$style.v_align) { 'top' { $range.VerticalAlignment = -4160 } 'center' { $range.VerticalAlignment = -4108 } 'bottom' { $range.VerticalAlignment = -4107 } }
     if ($null -ne $style.wrap) { $range.WrapText = [bool]$style.wrap }
-}
-# Áp thiết lập trang đã lưu trong cấu hình lên worksheet của bản sao.
-function Set-PageSetup($ws, $setup) {
-    $papers = @{ a4 = 9; a3 = 8; a5 = 11; letter = 1; legal = 5 }
-    $ps = $ws.PageSetup
-    $communication = $true
-    try { $excel.PrintCommunication = $false } catch { $communication = $false }
-    try {
-        if (-not [string]::IsNullOrWhiteSpace([string]$setup.print_area)) { $ps.PrintArea = [string]$setup.print_area }
-        switch ([string]$setup.orientation) {
-            'portrait' { $ps.Orientation = 1 }
-            'landscape' { $ps.Orientation = 2 }
-        }
-        if (-not [string]::IsNullOrWhiteSpace([string]$setup.paper)) {
-            try { $ps.PaperSize = $papers[[string]$setup.paper] }
-            catch { throw (T "Máy in không hỗ trợ khổ giấy $($setup.paper)." "The printer does not support paper size $($setup.paper).") }
-        }
-        switch ([string]$setup.fit) {
-            'scale' { $ps.Zoom = [int]$setup.scale }
-            'pages' {
-                $ps.Zoom = $false
-                if ($null -ne $setup.fit_wide) { $ps.FitToPagesWide = [int]$setup.fit_wide } else { $ps.FitToPagesWide = $false }
-                if ($null -ne $setup.fit_tall) { $ps.FitToPagesTall = [int]$setup.fit_tall } else { $ps.FitToPagesTall = $false }
-            }
-        }
-    } finally {
-        if ($communication) { $excel.PrintCommunication = $true }
-    }
-    $rows = @($setup.row_breaks | Where-Object { $null -ne $_ })
-    $columns = @($setup.col_breaks | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })
-    if ($rows.Count -or $columns.Count) {
-        # Thay toàn bộ ngắt trang thủ công của template bằng ngắt trang trong cấu hình.
-        $ws.ResetAllPageBreaks()
-        foreach ($row in $rows) { [void]$ws.HPageBreaks.Add($ws.Range("A$([int]$row)")) }
-        foreach ($column in $columns) { [void]$ws.VPageBreaks.Add($ws.Range("$(([string]$column).Trim())1")) }
-    }
 }
 # Thay mã &N (tổng số trang) trong header/footer bằng số cố định; giữ nguyên "&&" (ký tự & thật).
 function Set-TotalPages([string]$text, [int]$total) {
@@ -223,8 +187,20 @@ function Get-JobPageCounts($book, $job) {
 }
 # Số trang đã dùng để đánh số của từng bản sao (pha chuẩn bị) cùng header/footer gốc.
 $script:pageNumbers = @{}
+# Số trang khai báo trong cấu hình cho từng sheet được in; $null nếu chưa khai báo đủ.
+function Get-DeclaredCounts($job) {
+    $declared = @($job.page_counts | Where-Object { $null -ne $_ } | ForEach-Object { [int]$_ })
+    if ($declared.Count -gt 0 -and $declared.Count -eq @($job.sheets).Count) { , $declared } else { $null }
+}
 function Set-PageNumbers($book, $job) {
-    $counts = Get-JobPageCounts $book $job
+    $declared = Get-DeclaredCounts $job
+    $counts = if ($null -ne $declared) { $declared } else { Get-JobPageCounts $book $job }
+    if (@($job.sheets).Count -eq 1) {
+        # In một sheet: Excel tự điền &N đúng với số trang thật, không cần đếm trước.
+        $result.pages += [pscustomobject]@{ batch = [string]$job.batch; document = [string]$job.document; sheet = [string]$job.sheets[0]; count = @($counts)[0] }
+        $book.Worksheets.Item([string]$job.sheets[0]).PageSetup.FirstPageNumber = 1
+        return
+    }
     for ($i = 0; $i -lt $counts.Count; $i++) {
         $result.pages += [pscustomobject]@{ batch = [string]$job.batch; document = [string]$job.document; sheet = [string]$job.sheets[$i]; count = $counts[$i] }
     }
@@ -233,7 +209,8 @@ function Set-PageNumbers($book, $job) {
         return
     }
     $texts = Get-HeaderTexts $book $job
-    $script:pageNumbers[[string]$job.copy] = @{ counts = $counts; texts = $texts }
+    # Số trang khai báo là cố định: không đếm lại khi in.
+    if ($null -eq $declared) { $script:pageNumbers[[string]$job.copy] = @{ counts = $counts; texts = $texts } }
     Write-PageNumbers $book $job $counts $texts
 }
 # Ngay trước khi in/xuất PDF: đếm lại số trang trên bản sao vừa mở; nếu khác lần đếm ở pha
@@ -248,6 +225,27 @@ function Confirm-PageNumbers($book, $job) {
     $before = ($saved.counts | Measure-Object -Sum).Sum
     $after = ($counts | Measure-Object -Sum).Sum
     $result.warnings += (T "$($job.batch) / $($job.document): số trang đếm lại khi in khác lần đầu ($before → $after); đã đánh số lại theo $after trang." "$($job.batch) / $($job.document): the page count at print time differs from the first count ($before → $after); page numbers were redone for $after pages.")
+}
+# Đếm nhanh số trang của PDF do Excel xuất (ứng dụng đếm lại bằng lopdf).
+function Get-PdfPageCount([string]$path) {
+    $text = [System.Text.Encoding]::GetEncoding(28591).GetString([System.IO.File]::ReadAllBytes($path))
+    [regex]::Matches($text, '/Type\s*/Page[^s]').Count
+}
+# Bước kiểm tra: xuất tài liệu nhiều sheet ra PDF tạm để ứng dụng đối chiếu với số trang khai
+# báo; tổng bị lệch thì xuất thêm từng sheet để biết sheet nào lệch.
+function Export-PageCheck($book, $job) {
+    $declared = Get-DeclaredCounts $job
+    if ($null -eq $declared -or $declared.Count -lt 2) { return }
+    $active = $book.ActiveSheet
+    $file = [System.IO.Path]::ChangeExtension([string]$job.copy, '.check.pdf')
+    Select-JobSheets $book $job
+    [void]$excel.ActiveSheet.ExportAsFixedFormat(0, $file)
+    [void]$active.Select()
+    if ((Get-PdfPageCount $file) -eq ($declared | Measure-Object -Sum).Sum) { return }
+    for ($i = 0; $i -lt $declared.Count; $i++) {
+        $part = [System.IO.Path]::ChangeExtension([string]$job.copy, ".sheet$i.pdf")
+        [void]$book.Worksheets.Item([string]$job.sheets[$i]).ExportAsFixedFormat(0, $part)
+    }
 }
 # In 2 mặt: đổi DEVMODE mặc định theo người dùng của máy in (PRINTER_INFO_9, không cần quyền
 # admin, không đổi cấu hình máy in dùng chung) rồi khôi phục khi kết thúc.
@@ -525,6 +523,10 @@ try {
         }
         $result.current = "$($job.batch) / $($job.document) / " + (T 'đánh số trang' 'page numbers')
         Set-PageNumbers $book $job
+        if ($request.mode -eq 'validate') {
+            $result.current = "$($job.batch) / $($job.document) / " + (T 'đối chiếu số trang' 'page count check')
+            Export-PageCheck $book $job
+        }
         [void]$book.Save()
         [void]$book.Close($false)
         $book = $null

@@ -10,7 +10,78 @@ pub struct Family {
     pub months: Option<u32>,
     pub days: i32,
     pub excluded_dates: BTreeSet<NaiveDate>,
+    /// Định dạng ngày ghi ra DHR (tự do, kiểu Excel).
     pub date_format: String,
+    /// Định dạng đọc Planned Date dạng chữ (một trong `INPUT_FORMATS`; trống = `date_format`).
+    #[serde(default)]
+    pub input_format: String,
+    /// Định dạng riêng của hạn dùng (trống = `date_format`).
+    #[serde(default)]
+    pub expiry_format: String,
+}
+
+pub const INPUT_FORMATS: &[(&str, &str)] = &[
+    ("dd/mm/yyyy", "%d/%m/%Y"),
+    ("mm/dd/yyyy", "%m/%d/%Y"),
+    ("yyyy/mm/dd", "%Y/%m/%d"),
+];
+
+impl Family {
+    pub fn input_format(&self) -> &str {
+        if self.input_format.is_empty() {
+            &self.date_format
+        } else {
+            &self.input_format
+        }
+    }
+
+    /// Định dạng ghi ra của một nguồn ngày.
+    pub fn output_format(&self, kind: &str) -> &str {
+        if kind == "expiry_date" && !self.expiry_format.trim().is_empty() {
+            &self.expiry_format
+        } else {
+            &self.date_format
+        }
+    }
+}
+
+/// Tài liệu được chọn của một batch; `issue_date` = `None` thì ghi ngày hôm nay.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentScope {
+    pub number: String,
+    #[serde(default)]
+    pub issue_date: Option<NaiveDate>,
+}
+
+/// Phạm vi in của một batch, chọn trước khi kiểm tra.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BatchScope {
+    pub batch: String,
+    pub documents: Vec<DocumentScope>,
+    /// Để trống Mixing Lot để ghi tay sau.
+    #[serde(default)]
+    pub blank_mixing: bool,
+}
+
+/// Tài liệu trong phạm vi; `None` = không in. Không truyền phạm vi thì in mọi tài liệu.
+pub fn in_scope(
+    scope: Option<&[BatchScope]>,
+    batch: &str,
+    document: &str,
+) -> Option<DocumentScope> {
+    let Some(scope) = scope else {
+        return Some(DocumentScope {
+            number: document.into(),
+            issue_date: None,
+        });
+    };
+    scope
+        .iter()
+        .find(|s| s.batch == batch)?
+        .documents
+        .iter()
+        .find(|d| d.number == document)
+        .cloned()
 }
 
 pub fn expiration_date(date: NaiveDate, family: &Family) -> Result<NaiveDate, String> {

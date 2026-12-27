@@ -21,8 +21,18 @@ pub struct ExcelResult {
     pub pages: Vec<SheetPages>,
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Tài liệu có số trang thực tế khác số đã khai báo (chỉ ở bước kiểm tra): không cho in.
+    #[serde(default)]
+    pub blocked: Vec<BlockedJob>,
     pub current: String,
     pub error: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockedJob {
+    /// Chỉ số trong `plan.jobs`.
+    pub job: usize,
+    pub reason: String,
 }
 
 #[derive(Serialize)]
@@ -156,7 +166,7 @@ pub fn execute(plan: &Plan, target: &Target, mode: Mode) -> Result<ExcelResult, 
 fn run_script(
     directory: &Path,
     name: &str,
-    source: &[u8],
+    source: &str,
     request: &impl Serialize,
 ) -> Result<std::process::Output, String> {
     let script_path = directory.join(name);
@@ -169,7 +179,12 @@ fn run_script(
     })?;
     script
         .write_all(b"\xef\xbb\xbf")
-        .and_then(|_| script.write_all(source))
+        .and_then(|_| {
+            for part in [include_str!("page_apply.ps1"), "\n", source] {
+                script.write_all(part.trim_start_matches('\u{feff}').as_bytes())?;
+            }
+            Ok(())
+        })
         .map_err(|e| {
             tr!(
                 "Không ghi được script Excel: {e}",
@@ -225,6 +240,9 @@ pub struct PageSetupResult {
     /// Định dạng các ô được yêu cầu.
     #[serde(default)]
     pub formats: Vec<CellFormatRead>,
+    /// Sheet bị Excel tự cắt theo chiều ngang (chỉ khi đếm số trang).
+    #[serde(default)]
+    pub overflow: Vec<String>,
 }
 
 /// Một ô cần đọc định dạng.
@@ -247,6 +265,45 @@ struct PageSetupRequest<'a> {
     path: String,
     sheets: &'a [String],
     cells: &'a [CellRef],
+    count_pages: bool,
+    pages: &'a [SheetPage],
+}
+
+/// Số trang in của một worksheet trong template.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SheetPageCount {
+    pub sheet: String,
+    pub count: usize,
+    /// Nội dung rộng hơn khổ giấy nên cột cuối bị đẩy sang trang riêng.
+    pub overflow: bool,
+}
+
+/// Đếm số trang từng worksheet của template (đã áp thiết lập trang trong cấu hình) bằng PDF.
+pub fn count_template_pages(
+    path: &Path,
+    sheets: &[String],
+    pages: &[SheetPage],
+) -> Result<Vec<SheetPageCount>, String> {
+    let temp = page_temp()?;
+    let result = run_page_setup(temp.path(), path, sheets, &[], Some(pages))?;
+    if !result.missing.is_empty() {
+        return Err(tr!(
+            "Template không có worksheet: {}",
+            "The template has no worksheet: {}",
+            result.missing.join(", ")
+        ));
+    }
+    sheets
+        .iter()
+        .enumerate()
+        .map(|(index, sheet)| {
+            Ok(SheetPageCount {
+                overflow: result.overflow.contains(sheet),
+                sheet: sheet.clone(),
+                count: crate::pdf::page_count(&temp.path().join(format!("{index}.pdf")))?,
+            })
+        })
+        .collect()
 }
 
 /// Đọc thiết lập trang của các worksheet từ một bản sao tạm của workbook.
@@ -255,8 +312,11 @@ pub fn read_page_setup(
     sheets: &[String],
     cells: &[CellRef],
 ) -> Result<PageSetupResult, String> {
-    check_workbook(path)?;
-    let temp = tempfile::Builder::new()
+    run_page_setup(page_temp()?.path(), path, sheets, cells, None)
+}
+
+fn page_temp() -> Result<tempfile::TempDir, String> {
+    tempfile::Builder::new()
         .prefix("dhr-page-")
         .tempdir()
         .map_err(|e| {
@@ -264,8 +324,18 @@ pub fn read_page_setup(
                 "Không tạo được thư mục tạm: {e}",
                 "Could not create a temporary folder: {e}"
             )
-        })?;
-    let copy = temp.path().join("source.xlsx");
+        })
+}
+
+fn run_page_setup(
+    directory: &Path,
+    path: &Path,
+    sheets: &[String],
+    cells: &[CellRef],
+    count: Option<&[SheetPage]>,
+) -> Result<PageSetupResult, String> {
+    check_workbook(path)?;
+    let copy = directory.join("source.xlsx");
     std::fs::copy(path, &copy).map_err(|e| {
         tr!(
             "Không sao chép được file {}: {e}",
@@ -281,11 +351,13 @@ pub fn read_page_setup(
             .into(),
         sheets,
         cells,
+        count_pages: count.is_some(),
+        pages: count.unwrap_or_default(),
     };
     let output = run_script(
-        temp.path(),
+        directory,
         "page_setup.ps1",
-        include_bytes!("page_setup.ps1"),
+        include_str!("page_setup.ps1"),
         &request,
     )?;
     if !output.status.success() {
@@ -373,12 +445,7 @@ pub(crate) fn execute_in_dir(
         pdf_merge,
         jobs,
     };
-    let output = run_script(
-        directory,
-        "excel.ps1",
-        include_bytes!("excel.ps1"),
-        &request,
-    )?;
+    let output = run_script(directory, "excel.ps1", include_str!("excel.ps1"), &request)?;
     if !output.status.success() {
         return Err(tr!(
             "Excel automation lỗi: {}. Nếu đã gửi lệnh in, kiểm tra hàng đợi trước khi in lại.",
@@ -387,6 +454,13 @@ pub(crate) fn execute_in_dir(
         ));
     }
     let mut result: ExcelResult = serde_json::from_slice(&output.stdout).map_err(|e| tr!("Kết quả Excel không hợp lệ: {e}. Nếu đã gửi lệnh in, kiểm tra hàng đợi trước khi in lại. Chi tiết: {}", "Invalid Excel result: {e}. If printing had started, check the queue before printing again. Details: {}", String::from_utf8_lossy(&output.stderr)))?;
+    if mode == "validate" && result.ok {
+        for (index, job) in plan.jobs.iter().enumerate() {
+            if let Some(reason) = page_check(job, index, directory) {
+                result.blocked.push(BlockedJob { job: index, reason });
+            }
+        }
+    }
     if pdf_merge && result.ok {
         result.sent.clear();
         for file in &merged {
@@ -405,6 +479,48 @@ pub(crate) fn execute_in_dir(
         }
     }
     Ok(result)
+}
+
+/// So số trang PDF của bản sao đã điền với số đã khai báo; trả lý do nếu phải chặn in.
+fn page_check(job: &PrintJob, index: usize, directory: &Path) -> Option<String> {
+    if job.page_counts.len() < 2 {
+        return None;
+    }
+    let declared: usize = job.page_counts.iter().map(|&n| n as usize).sum();
+    let actual = match crate::pdf::page_count(&directory.join(format!("{index}.check.pdf"))) {
+        Ok(actual) if actual == declared => return None,
+        Ok(actual) => actual,
+        Err(error) => {
+            return Some(tr!(
+                "{} / {}: không đối chiếu được số trang. {error}",
+                "{} / {}: could not check the page count. {error}",
+                job.batch,
+                job.document
+            ));
+        }
+    };
+    let sheets: Vec<String> = job
+        .sheets
+        .iter()
+        .zip(&job.page_counts)
+        .enumerate()
+        .filter_map(|(i, (sheet, &expected))| {
+            let count =
+                crate::pdf::page_count(&directory.join(format!("{index}.sheet{i}.pdf"))).ok()?;
+            (count != expected as usize).then(|| format!("{sheet}: {expected} → {count}"))
+        })
+        .collect();
+    let detail = if sheets.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", sheets.join(", "))
+    };
+    Some(tr!(
+        "{} / {}: số trang khai báo là {declared} nhưng Excel xuất ra {actual}{detail}. Không cho in tài liệu này. Giảm Scale trong Thiết lập trang của sheet bị lệch, hoặc đọc lại số trang nếu template đã đổi.",
+        "{} / {}: {declared} pages are declared but Excel produced {actual}{detail}. This document cannot be printed. Reduce the Scale in the page setup of the affected sheet, or read the page counts again if the template changed.",
+        job.batch,
+        job.document
+    ))
 }
 
 /// Tên các file PDF gộp; báo lỗi nếu thư mục không tồn tại hoặc file đã có (không ghi đè).
@@ -519,6 +635,53 @@ fn drop_page_setup_rid(xml: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn write_pdf(path: &Path, pages: usize) {
+        use lopdf::{Document, Object, dictionary};
+        let mut doc = Document::with_version("1.5");
+        let root = doc.new_object_id();
+        let kids: Vec<Object> = (0..pages)
+            .map(|_| {
+                doc.add_object(dictionary! { "Type" => "Page", "Parent" => root })
+                    .into()
+            })
+            .collect();
+        let count = kids.len() as i64;
+        doc.objects.insert(
+            root,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+        doc.trailer.set("Root", catalog);
+        doc.save(path).unwrap();
+    }
+
+    #[test]
+    fn blocks_jobs_whose_page_count_differs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut job: PrintJob = serde_json::from_value(serde_json::json!({
+            "sku": "S", "batch": "B", "document": "D", "name": "", "version": "A",
+            "template": "", "template_hash": "", "check_version": false,
+            "version_sheet": "", "version_cell": "", "sheets": ["S1", "S2"],
+            "pages": [], "writes": [], "page_counts": [4, 4],
+        }))
+        .unwrap();
+        // Không có PDF để đối chiếu → chặn.
+        assert!(page_check(&job, 0, dir.path()).is_some());
+        write_pdf(&dir.path().join("0.check.pdf"), 8);
+        assert!(page_check(&job, 0, dir.path()).is_none());
+        write_pdf(&dir.path().join("0.check.pdf"), 9);
+        write_pdf(&dir.path().join("0.sheet0.pdf"), 4);
+        write_pdf(&dir.path().join("0.sheet1.pdf"), 5);
+        let reason = page_check(&job, 0, dir.path()).unwrap();
+        assert!(
+            reason.contains("S2: 4 → 5") && !reason.contains("S1:"),
+            "{reason}"
+        );
+        // Chưa khai báo hoặc chỉ in một sheet: không đối chiếu.
+        job.page_counts = vec![4];
+        assert!(page_check(&job, 0, dir.path()).is_none());
+    }
 
     #[test]
     fn strips_printer_settings_from_copy() {

@@ -53,6 +53,19 @@ pub fn merged_files(jobs: &[PrintJob], folder: &Path) -> Vec<MergedFile> {
     files.into_iter().map(|(_, _, file)| file).collect()
 }
 
+/// Số trang của một file PDF.
+pub fn page_count(path: &Path) -> Result<usize, String> {
+    Document::load(path)
+        .map(|doc| doc.get_pages().len())
+        .map_err(|e| {
+            tr!(
+                "Không đọc được PDF {}: {e}",
+                "Could not read PDF {}: {e}",
+                path.display()
+            )
+        })
+}
+
 /// Lấy thuộc tính trang được kế thừa từ cây Pages (MediaBox, Resources...).
 fn inherited(doc: &Document, page: ObjectId, key: &[u8]) -> lopdf::Result<Option<Object>> {
     let mut current = page;

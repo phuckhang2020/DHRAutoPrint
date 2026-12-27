@@ -9,6 +9,8 @@ const e = escapeHtml;
 const state = {
   page: "overview", tab: "sku", revision: 0, settings: { skus: [], families: [], custom_values: [] }, persistedSettings: { skus: [], families: [], custom_values: [] },
   batches: [], paste: "", preview: null, printResult: null,
+  // Phạm vi in theo batch: { [số batch]: { all, docs: { [mã]: bool }, blank, set } }.
+  scope: {}, presetFilter: "", history: { text: "", runs: null, loading: false, error: "" }, datePreview: {},
   sku: 0, doc: 0, version: 0, family: 0, custom: 0, dirty: false, working: false,
   ready: false, loading: true, loadError: "",
   templateSheets: {}, printers: null, printersError: "", target: "printer:", skipRevisionHistory: true, pdfMerge: false, pdfPrinter: "printer:", pdfExported: false,
@@ -29,6 +31,7 @@ try { setLanguage(localStorage.getItem("dhr-lang") || "vi"); } catch (error) { c
 const sourceKinds = [
   ["text", "Text"], ["number", "Number"], ["batch", "Batch"], ["sub_batch", "Sub-Batch"], ["sub_batch_text", "Sub-Batch (text)"],
   ["mixing_batch", "Mixing Batch"], ["batch_quantity", "Batch Quantity"], ["sub_batch_quantity", "Sub-Batch Quantity"], ["sub_batch_count", "Sub-Batch Count"],
+  ["min_sub_batch_quantity", "Min Sub-Batch Quantity"], ["max_sub_batch_quantity", "Max Sub-Batch Quantity"],
   ["issue_date", "Issue Date"], ["manufacturing_date", "Manufacturing Date"], ["expiry_date", "Expiry Date"], ["formula", "Formulas"],
   ["custom", "Custom"], ["sku_revision", "SKU Revision"], ["line", "Line"],
   ["solution_quantity", "Solution Quantity"], ["water_quantity", "Water Quantity"],
@@ -287,41 +290,68 @@ function sheetControl(sheets, attrs, value, label) {
   const missing = value && !sheets.includes(value);
   return `<select ${attrs} aria-label="${e(label)}" class="${missing ? "invalid" : ""}"><option value="">${e(t("sheet.choose"))}</option>${missing ? `<option value="${e(value)}" selected>${e(t("sheet.missing", { name: value }))}</option>` : ""}${sheets.map((name) => `<option value="${e(name)}" ${name === value ? "selected" : ""}>${e(name)}</option>`).join("")}</select>`;
 }
+// Khoảng sub-batch của sheet [đầu, cuối] (từ 0); null = sheet chung.
+function sublotRange(sheet) { return sheet?.sublot_index == null ? null : [sheet.sublot_index, sheet.sublot_last ?? sheet.sublot_index]; }
+function sublotText(sheet) {
+  const range = sublotRange(sheet);
+  return !range ? "" : range[0] === range[1] ? String(range[0] + 1) : `${range[0] + 1}-${range[1] + 1}`;
+}
+// Đọc "3" hoặc "1-4" người dùng nhập; trống = sheet chung.
+function parseSublots(text) {
+  const value = String(text).trim();
+  if (!value) return { sublot_index: null, sublot_last: null };
+  const match = /^(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?$/.exec(value);
+  const first = Number(match?.[1]), last = Number(match?.[2] ?? match?.[1]);
+  if (!match || first < 1 || last < first) throw t("sheets.badSublot", { value });
+  return { sublot_index: first - 1, sublot_last: last > first ? last - 1 : null };
+}
 // Sao chép ánh xạ của sheet nguồn sang các sheet đích (thay thế ánh xạ cũ của sheet đích).
-// Nguồn sub-batch nhận thứ tự sub-batch của sheet đích trong "Worksheet cần in".
+// Nguồn sub-batch nhận sub của sheet đích trong "Worksheet cần in", giữ vị trí tương đối
+// khi một sheet chứa nhiều sub. Sheet nhiều sub phải được nhập khoảng trước, không tự gán.
 function copyMappings(v, source, targets, autoAssign) {
   const warnings = [];
   const sourceMappings = v.mappings.filter((m) => m.sheet === source);
   const sourceNeedsSublot = sourceMappings.some(needsSublot);
+  const rangeOf = (name) => sublotRange(v.sheets.find((s) => s.name === name));
+  const length = (range) => range[1] - range[0] + 1;
+  const used = new Set(sourceMappings.filter((m) => needsSublot(m) && m.sublot_index !== null).map((m) => m.sublot_index));
+  let from = rangeOf(source);
+  if (!from && used.size > 1) throw t("copy.needRange", { name: source });
+  const grouped = Boolean(from) && length(from) > 1;
   let assigned = 0;
-  if (autoAssign && sourceNeedsSublot) {
-    const used = new Set(v.sheets.map((s) => s.sublot_index).filter((i) => i !== null));
+  if (autoAssign && sourceNeedsSublot && !grouped) {
+    const taken = new Set(v.sheets.flatMap((s) => { const r = sublotRange(s); return r ? Array.from({ length: length(r) }, (_, i) => r[0] + i) : []; }));
     for (const sheet of v.sheets) {
       if (sheet.sublot_index !== null || !(sheet.name === source || targets.includes(sheet.name))) continue;
       let index = 0;
-      while (used.has(index)) index++;
-      sheet.sublot_index = index; used.add(index); assigned++;
+      while (taken.has(index)) index++;
+      sheet.sublot_index = index; sheet.sublot_last = null; taken.add(index); assigned++;
     }
-    const highest = Math.max(...v.sheets.map((s) => (s.sublot_index ?? -1) + 1));
+    const highest = Math.max(...v.sheets.map((s) => (sublotRange(s)?.[1] ?? -1) + 1));
     if (v.max_sublots === null || v.max_sublots < highest) v.max_sublots = highest;
+    from = rangeOf(source);
   }
-  const sublotOf = (name) => v.sheets.find((s) => s.name === name)?.sublot_index ?? null;
-  const ordered = v.sheets.map((s) => s.name).filter((name) => targets.includes(name));
+  const done = [];
   const copies = [];
-  for (const target of ordered) {
-    const index = sublotOf(target);
-    if (sourceNeedsSublot && index === null) warnings.push(t("copy.warnUnassigned", { name: target }));
-    for (const m of sourceMappings) {
-      copies.push({ ...m, sheet: target, sublot_index: needsSublot(m) ? (index ?? m.sublot_index) : null });
+  for (const target of v.sheets.map((s) => s.name).filter((name) => targets.includes(name))) {
+    const to = rangeOf(target);
+    if (sourceNeedsSublot && (grouped || (to && length(to) > 1)) && (!to || !from || length(to) !== length(from))) {
+      warnings.push(t("copy.warnRange", { name: target }));
+      continue;
     }
+    if (sourceNeedsSublot && !to) warnings.push(t("copy.warnUnassigned", { name: target }));
+    const place = (m) => !needsSublot(m) ? null : grouped ? (m.sublot_index === null ? null : m.sublot_index - from[0] + to[0]) : (to ? to[0] : m.sublot_index);
+    for (const m of sourceMappings) copies.push({ ...m, sheet: target, sublot_index: place(m) });
+    done.push(target);
   }
-  if (sourceNeedsSublot && sublotOf(source) !== null) {
-    for (const m of sourceMappings) if (needsSublot(m)) m.sublot_index = sublotOf(source);
+  if (!done.length) throw warnings.join("; ");
+  if (sourceNeedsSublot && from && !grouped) {
+    for (const m of sourceMappings) if (needsSublot(m)) m.sublot_index = from[0];
   }
-  const kept = v.mappings.filter((m) => !targets.includes(m.sheet));
+  const kept = v.mappings.filter((m) => !done.includes(m.sheet));
   const insertAt = kept.reduce((last, m, i) => (m.sheet === source ? i + 1 : last), kept.length);
   v.mappings = [...kept.slice(0, insertAt), ...copies, ...kept.slice(insertAt)];
-  return { copied: copies.length, sheets: ordered.length, assigned, warnings };
+  return { copied: copies.length, sheets: done.length, assigned, warnings };
 }
 // Tên file template (không đuôi) phải là mã tài liệu hoặc bắt đầu bằng "<mã>_" (giống jobs.rs).
 function templateStem(path) { return String(path || "").split(/[\\/]/).pop().replace(/\.[^.]*$/, ""); }
@@ -350,7 +380,11 @@ function cloneDocument(doc, number, name, scope, selectedIndex, options) {
   if (!copy.versions.some((v) => v.version && v.version === copy.active_version)) {
     copy.active_version = copy.versions.length === 1 ? copy.versions[0].version : "";
   }
-  for (const v of copy.versions) v.template = retargetPath(v.template, doc.number, number, options);
+  for (const v of copy.versions) {
+    const template = retargetPath(v.template, doc.number, number, options);
+    if (template !== v.template) clearPageCounts(v);
+    v.template = template;
+  }
   return copy;
 }
 // Chuyển template của mọi tài liệu/version trong SKU sang thư mục mới, giữ nguyên tên file.
@@ -711,6 +745,7 @@ function applyDownloaded(skuCode, number, revision, path, sheets) {
   let name = revision;
   for (let n = 2; doc.versions.some((v) => v.version === name); n++) name = `${revision} (${n})`;
   next.version = name; next.template = path;
+  clearPageCounts(next);
   if (sheets) state.templateSheets[path] = sheets;
   doc.versions.push(next);
   doc.active_version = name;
@@ -760,7 +795,7 @@ async function downloadDocuments(documents) {
 // Kiểm tra phiên bản trước khi xem trước/in; trả true nếu được phép tiếp tục.
 // `accepted`: tài liệu người dùng đã xác nhận in bằng bản cũ trong lần kiểm tra này.
 async function versionGate(staleOk = false, accepted = new Set()) {
-  const result = await invoke("check_versions", { batches: state.batches });
+  const result = await invoke("check_versions", { batches: state.batches, scope: scopeRequest() });
   if (!result.enabled) return true;
   if (result.stale && !staleOk) {
     const answer = await choice(t("ver.staleTitle"), result.fetched_at ? t("ver.staleText", { at: result.fetched_at }) : t("ver.noneText"), [["continue", t("ver.continue")], ["update", t("ver.updateNow")]]);
@@ -992,6 +1027,90 @@ function overview() {
     </div>`;
 }
 
+// Số trang khai báo của sheet không còn đúng khi đổi template hoặc thiết lập trang.
+function clearPageCounts(version) { for (const sheet of version.sheets || []) sheet.page_count = null; }
+
+// ------------------------------------------------------------- Phạm vi in
+function batchScope(number) { return (state.scope[number] ||= { all: true, docs: {}, blank: false, set: "" }); }
+function savedSku(code) { return state.persistedSettings.skus.find((s) => s.code === code); }
+function docInScope(batch, number) { const s = batchScope(batch.number); return s.docs[number] ?? s.all; }
+function scopeDocs(batch) { return (savedSku(batch.sku)?.documents || []).filter((d) => docInScope(batch, d.number)); }
+// Phạm vi gửi backend; `dates` ({ "batch|mã": ngày }) là Issue Date gốc khi in lại.
+function scopeRequest(dates = {}) {
+  return state.batches.map((batch) => ({
+    batch: batch.number, blank_mixing: batchScope(batch.number).blank && scopeUsesMixing(batch),
+    documents: scopeDocs(batch).map((d) => ({ number: d.number, issue_date: dates[`${batch.number}|${d.number}`] || null })),
+  }));
+}
+// SKU chưa cấu hình: vẫn cho kiểm tra để backend báo lỗi rõ ràng.
+function scopeEmpty() { return state.batches.every((b) => savedSku(b.sku) && !scopeDocs(b).length); }
+function setScopeDocs(batch, pick) {
+  const s = batchScope(batch.number);
+  s.docs = {};
+  for (const d of savedSku(batch.sku)?.documents || []) s.docs[d.number] = pick(d.number);
+}
+function customUses(name, kind, stack = []) {
+  const custom = customValue(name);
+  if (!custom || stack.some((n) => sameName(n, custom.name))) return false;
+  return tokensOf(custom.expression).some((token) => {
+    const source = tokenSource(token);
+    return source ? source[0] === kind : customUses(token, kind, [...stack, custom.name]);
+  });
+}
+function scopeUsesMixing(batch) {
+  return scopeDocs(batch).some((d) => d.versions.find((v) => v.version === d.active_version)?.mappings.some((m) => m.kind === "mixing_batch" || (m.kind === "custom" && customUses(m.argument, "mixing_batch"))));
+}
+function scopeCard() {
+  if (!state.batches.length) return "";
+  const busy = state.working ? "disabled" : "";
+  const blocks = state.batches.map((batch, index) => {
+    const sku = savedSku(batch.sku);
+    const s = batchScope(batch.number);
+    if (!sku) return `<div class="scope-batch"><div class="scope-head"><strong>${e(batch.number)}</strong><span class="pill warn">${e(t("scope.noSku", { sku: batch.sku }))}</span></div></div>`;
+    const sets = sku.print_sets || [];
+    const at = `data-index="${index}" ${busy}`;
+    const docs = sku.documents.map((d) => `<label class="check"><input type="checkbox" data-scope="selection" data-field="scope-doc" data-index="${index}" data-doc="${e(d.number)}" ${docInScope(batch, d.number) ? "checked" : ""} ${busy}> <span><span class="code">${e(d.number)}</span><small>${e(d.name)}</small></span></label>`).join("");
+    const missing = !String(batch.rows[0]?.["Mixing Lot"]?.text || "").trim();
+    const mixing = scopeUsesMixing(batch) ? `<div class="scope-mixing ${missing && !s.blank ? "warn" : ""}"><label class="check"><input type="checkbox" data-scope="selection" data-field="scope-mixing" data-index="${index}" ${s.blank ? "" : "checked"} ${busy}> ${e(t("scope.requireMixing"))}</label>${infoButton("scope.requireMixingHelp")}${missing && !s.blank ? `<span>${e(t("scope.missingMixing"))}</span>` : ""}</div>` : "";
+    return `<div class="scope-batch"><div class="scope-head"><div><strong>${e(batch.number)}</strong><small>${e(batch.sku)} · ${e(t("scope.subs", { count: batch.rows.length }))} · ${e(t("scope.selected", { selected: scopeDocs(batch).length, total: sku.documents.length }))}</small></div>
+        <div class="actions"><select data-scope="selection" data-field="scope-set" data-index="${index}" aria-label="${e(t("scope.set"))}" ${busy}>${selectOptions(sets.map((x) => [x.name, x.name]), s.set, t(sets.length ? "scope.chooseSet" : "scope.noSets"))}</select>
+        ${button(t("scope.saveSet"), "scope-save-set", "secondary small", at)}${s.set ? button(t("scope.deleteSet"), "scope-delete-set", "danger small", at) : ""}
+        ${button(t("queue.selectAll"), "scope-all", "secondary small", at)}${button(t("queue.selectNone"), "scope-none", "secondary small", at)}</div></div>
+      <div class="scope-docs">${docs}</div>${mixing}</div>`;
+  }).join("");
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t("scope.title"))}${infoButton("scope.help")}</h2></div></div>${blocks}${scopeEmpty() ? `<div class="banner">${e(t("scope.empty"))}</div>` : ""}</div>`;
+}
+function scopeChanged() { resetQueue(); }
+async function runPreview(scope, reason) {
+  state.working = true; render();
+  try {
+    state.preview = await invoke("preview_plan", { batches: state.batches, target: targetValue(), scope, reason });
+    state.printSelection = state.preview.plan.jobs.map(() => true);
+    state.pdfExported = false;
+    state.printResult = null; toast(t(state.preview.blocked.length ? "queue.checkedBlocked" : "queue.checked"), state.preview.blocked.length > 0);
+  } finally { state.working = false; render(); }
+}
+
+// ------------------------------------------------------------- Lịch sử in
+async function loadHistory() {
+  const h = state.history;
+  h.loading = true; h.error = ""; render();
+  try { h.runs = await invoke("print_history", { text: h.text }); }
+  catch (error) { h.runs = []; h.error = String(error); }
+  finally { h.loading = false; if (state.page === "input") render(); }
+}
+function historyCard() {
+  const h = state.history;
+  const rows = (h.runs || []).map((run, index) => {
+    const batches = run.batches.map((b) => `<strong>${e(b.number)}</strong><small>${e(b.sku)} · ${e(run.jobs.filter((j) => j.batch === b.number).map((j) => j.document).join(", "))}</small>`).join("");
+    return `<tr class="${run.ok ? "" : "log-error"}"><td class="code nowrap">${e(run.at)}</td><td>${e(run.user.split("@")[0])}</td><td>${batches}</td><td>${e(run.reason || "—")}</td><td>${button(t("history.reprint"), "history-reprint", "secondary small", `data-index="${index}"`)}</td></tr>`;
+  });
+  const list = h.runs === null ? "" : table([t("log.at"), t("log.user"), "Batch", t("history.reason"), ""], rows, t("history.none"));
+  return `<div class="card"><div class="card-heading"><div><h2>${e(t("history.title"))}${infoButton("history.help")}</h2></div></div>
+    <div class="history-search"><input type="search" data-scope="history" value="${e(h.text)}" placeholder="${e(t("history.placeholder"))}" aria-label="${e(t("history.placeholder"))}">${button(t(h.loading ? "log.loading" : "history.search"), "history-search", "secondary", h.loading ? "disabled" : "")}</div>
+    ${h.error ? `<div class="banner error">${e(h.error)}</div>` : ""}${list}</div>`;
+}
+
 function inputPage() {
   const rows = state.batches.map((batch) => `<tr><td><strong>${e(batch.number)}</strong></td><td>${e(batch.sku)}</td><td>${batch.rows.length}</td><td>${e(batch.rows[0]?.["Planned Date"]?.text || "—")}</td><td><span class="pill">${e(t("input.imported"))}</span></td></tr>`);
   return `${heading(t("input.kicker"), t("page.input"), t("input.description"), button(t("input.next"), "go-queue", "primary", state.batches.length ? "" : "disabled"))}
@@ -1003,11 +1122,13 @@ function inputPage() {
       <div class="card"><div class="card-heading"><div><h2>${e(t("input.batchesTitle"))}${infoButton("input.batchesText")}</h2></div><span id="batch-count" class="pill muted">${e(t("input.batchCount", { count: state.batches.length }))}</span></div>
         <div id="batch-list">${table(["Batch Number", "SKU", "Sub-batch", "Planned Date", t("input.status")], rows, t("input.noData"))}</div>
       </div>
+      ${historyCard()}
     </div>`;
 }
 
 // Tài liệu được chọn in trong bản xem trước (mặc định chọn tất cả).
-function isJobSelected(index) { return state.printSelection?.[index] !== false; }
+const blockedJob = (index) => state.preview?.blocked?.find((b) => b.job === index);
+function isJobSelected(index) { return !blockedJob(index) && state.printSelection?.[index] !== false; }
 function selectedJobs() { return (state.preview?.plan.jobs || []).map((_, i) => i).filter(isJobSelected); }
 function queuePage() {
   const jobs = state.preview?.plan.jobs || [];
@@ -1019,7 +1140,7 @@ function queuePage() {
     const total = counts.reduce((sum, n) => sum + n, 0);
     return `${e(job.sheets.map((sheet, i) => `${sheet} (${counts[i]})`).join(", "))}<small>${e(t("queue.totalPages", { count: total }))}</small>`;
   };
-  const jobRows = jobs.map((job, index) => `<tr><td><input type="checkbox" data-scope="selection" data-field="print-job" data-index="${index}" ${isJobSelected(index) ? "checked" : ""} aria-label="${e(t("queue.selectJob", { document: job.document }))}" ${state.working ? "disabled" : ""}></td><td><strong>${e(job.batch)}</strong><small>${e(job.sku)}</small></td><td><strong class="code">${e(job.document)}</strong><small>${e(job.name)}</small></td><td>${e(job.version)}</td><td>${sheetCell(job)}</td><td><span class="pill">${e(t("queue.checkedPill"))}</span></td></tr>`);
+  const jobRows = jobs.map((job, index) => `<tr><td><input type="checkbox" data-scope="selection" data-field="print-job" data-index="${index}" ${isJobSelected(index) ? "checked" : ""} aria-label="${e(t("queue.selectJob", { document: job.document }))}" ${state.working || blockedJob(index) ? "disabled" : ""}></td><td><strong>${e(job.batch)}</strong><small>${e(job.sku)}</small></td><td><strong class="code">${e(job.document)}</strong><small>${e(job.name)}</small></td><td>${e(job.version)}</td><td>${sheetCell(job)}</td><td>${blockedJob(index) ? `<span class="pill danger">${e(t("queue.blockedPill"))}</span>` : `<span class="pill">${e(t("queue.checkedPill"))}</span>`}</td></tr>`);
   const details = jobs.map((job) => `<details class="job-detail"><summary><strong>${e(job.document)}</strong><span>${e(job.batch)} · ${e(job.name)}</span><span class="detail-arrow">${e(t("queue.viewData"))}</span></summary>${(job.pages || []).map((p) => `<p class="help">${e(t("page.queueLine", { sheet: p.sheet, summary: pageSummary(p.setup) }))}</p>`).join("")}${table(["Worksheet", t("queue.cell"), t("queue.value"), t("queue.type")], (job.writes || []).map((w) => `<tr><td>${e(w.sheet)}</td><td class="code">${e(w.cell)}</td><td>${e(w.kind === "clear" ? t("queue.blank") : w.value)}</td><td>${e(w.kind)}</td></tr>`), t("queue.noCells"))}</details>`).join("");
   let result = "";
   if (state.printResult?.pdf) {
@@ -1032,7 +1153,7 @@ function queuePage() {
   const preview = state.preview;
   const previewBody = preview ? `<div id="preview-result">
       <div class="banner info">${preview.target.kind === "pdf" ? t("queue.targetPdf") : t("queue.targetPrinter", { name: e(preview.printer) })}</div>
-      ${preview.printer_warning ? `<div class="banner">${e(preview.printer_warning)}</div>` : ""}${[...(preview.plan.warnings || []), ...(preview.page_warnings || [])].map((warning) => `<div class="banner">${e(warning)}</div>`).join("")}
+      ${preview.printer_warning ? `<div class="banner">${e(preview.printer_warning)}</div>` : ""}${(preview.blocked || []).map((b) => `<div class="banner error">${e(b.reason)}</div>`).join("")}${[...(preview.plan.warnings || []), ...(preview.page_warnings || [])].map((warning) => `<div class="banner">${e(warning)}</div>`).join("")}
       <div class="section-title"><h3>${e(t("queue.checkedCount", { count: jobs.length }))}</h3><span class="pill">${e(t("queue.checkedByExcel"))}</span></div>
       <div class="section-title"><p class="help">${e(t("queue.selectedCount", { selected: selectedJobs().length, total: jobs.length }))}</p><div class="actions">${button(t("queue.selectAll"), "select-all-jobs", "secondary small", state.working ? "disabled" : "")}${button(t("queue.selectNone"), "select-no-jobs", "secondary small", state.working ? "disabled" : "")}</div></div>
       ${table(["✓", "Batch", t("queue.document"), "Version", "Worksheet", t("input.status")], jobRows, t("queue.noDocuments"))}
@@ -1047,7 +1168,8 @@ function queuePage() {
       ${state.dirty ? `<div class="banner">${e(t("queue.dirty"))}</div>` : ""}
       ${result}
       ${targetCard()}
-      <div class="card"><div class="card-heading"><div><h2>${e(t("queue.checkTitle"))}${infoButton("queue.checkText")}</h2></div>${button(state.working ? t("queue.checking") : t("queue.check"), "preview", "primary", !state.batches.length || state.dirty || state.working ? "disabled" : "")}</div>
+      ${scopeCard()}
+      <div class="card"><div class="card-heading"><div><h2>${e(t("queue.checkTitle"))}${infoButton("queue.checkText")}</h2></div>${button(state.working ? t("queue.checking") : t("queue.check"), "preview", "primary", !state.batches.length || state.dirty || state.working || scopeEmpty() ? "disabled" : "")}</div>
         ${previewBody}
       </div>
     </div>`;
@@ -1176,7 +1298,7 @@ function skuDetails() {
   const versionOptions = doc ? doc.versions.map((item, index) => [String(index), item.version || t("doc.noVersionName")]) : [];
   if (v?.template) loadTemplateSheets(v.template);
   const sheets = templateSheets(v);
-  const sheetRows = v?.sheets.map((sheet, index) => `<tr><td>${sheetControl(sheets, `data-scope="sheet" data-index="${index}" data-field="name"`, sheet.name, t("sheets.name"))}</td><td><input class="short" type="number" min="1" data-scope="sheet" data-index="${index}" data-field="sublot_index" value="${sheet.sublot_index === null ? "" : sheet.sublot_index + 1}" placeholder="—" aria-label="${e(t("map.sublotOrder"))}"></td><td>${button(t("page.edit"), "page-setup", "secondary small", `data-index="${index}" ${sheet.name ? "" : "disabled"}`)}</td><td>${button(t("common.delete"), "remove-sheet", "danger small", `data-index="${index}"`)}</td></tr>`) || [];
+  const sheetRows = v?.sheets.map((sheet, index) => `<tr><td>${sheetControl(sheets, `data-scope="sheet" data-index="${index}" data-field="name"`, sheet.name, t("sheets.name"))}</td><td><input class="short" data-scope="sheet" data-index="${index}" data-field="sublots" value="${e(sublotText(sheet))}" placeholder="—" aria-label="${e(t("sheets.sublot"))}"></td><td><input class="short" type="number" min="1" data-scope="sheet" data-index="${index}" data-field="page_count" value="${sheet.page_count ?? ""}" placeholder="—" aria-label="${e(t("sheets.pages"))}"></td><td>${button(t("page.edit"), "page-setup", "secondary small", `data-index="${index}" ${sheet.name ? "" : "disabled"}`)}</td><td>${button(t("common.delete"), "remove-sheet", "danger small", `data-index="${index}"`)}</td></tr>`) || [];
   const mapRows = v?.mappings.map((m, index) => mappingRow(m, index, sheets, v.mappings.length)) || [];
   const canCopy = v && v.mappings.some((m) => m.sheet) && v.sheets.filter((s) => s.name).length >= 2;
   const skuCard = `<div class="card"><div class="card-heading"><div><h2>${e(sku.code)}${infoButton("sku.detailText")}</h2></div><div class="actions">${button(t("sku.relink"), "relink-templates", "secondary small", sku.documents.some((d) => d.versions.some((x) => x.template)) ? "" : "disabled")}${button(t("sku.clone"), "clone-sku", "secondary small")}${button(t("sku.delete"), "delete-sku", "danger small")}</div></div>
@@ -1202,8 +1324,8 @@ function skuDetails() {
       <div class="section-title"><h3>${e(t("doc.versionsTitle"))}${infoButton("doc.versionsHelp")}</h3><div class="actions">${v && v.version && v.version !== doc.active_version ? button(t("doc.deleteVersion"), "delete-version", "danger small") : ""}${button(t("doc.addVersion"), "add-version", "secondary small")}</div></div>
       ${versionBlock}
       ${v ? `${checkBlock}
-      <div class="section-title"><h3>${e(t("sheets.title"))}${infoButton([sheets ? "sheets.helpPick" : "sheets.helpNoTemplate", "sheets.help"])}</h3><div class="actions">${button(t("page.read"), "read-page-setup", "secondary small", v.sheets.some((x) => x.name) ? "" : "disabled")}${sheets ? button(t("sheets.addAll"), "add-all-sheets", "secondary small") : ""}</div></div>
-      ${table([t("sheets.name"), t("sheets.sublot"), t("page.column"), ""], sheetRows, t("sheets.none"))}
+      <div class="section-title"><h3>${e(t("sheets.title"))}${infoButton([sheets ? "sheets.helpPick" : "sheets.helpNoTemplate", "sheets.help", "sheets.pagesHelp"])}</h3><div class="actions">${button(t("sheets.readPages"), "read-page-counts", "secondary small", v.template && v.sheets.some((x) => x.name) ? "" : "disabled")}${button(t("page.read"), "read-page-setup", "secondary small", v.sheets.some((x) => x.name) ? "" : "disabled")}${sheets ? button(t("sheets.addAll"), "add-all-sheets", "secondary small") : ""}</div></div>
+      ${table([t("sheets.name"), t("sheets.sublot"), t("sheets.pages"), t("page.column"), ""], sheetRows, t("sheets.none"))}
       <div class="table-footer-actions">${button(t("sheets.add"), "add-sheet", "secondary small")}</div>
       <div class="section-title"><h3>${e(t("map.title"))}${infoButton(["map.help", "map.footer"])}</h3><div class="actions">${button(t("map.copy"), "copy-mappings", "secondary small", canCopy ? "" : "disabled")}</div></div>
       ${table(["Worksheet", t("map.cell"), t("map.source"), t("map.value"), t("map.sublot"), t("fmt.column"), ""], mapRows, t("map.none"))}
@@ -1211,6 +1333,24 @@ function skuDetails() {
     </div></div>`;
 }
 
+const dateFormats = ["yyyy/mm/dd", "dd/mm/yyyy", "mm/dd/yyyy", "yyyy-mm-dd", "dd-mmm-yyyy", "dd mmm yyyy", "dd.mm.yyyy", "mmm yyyy", "mm/yyyy", "yyyymmdd"];
+// Ô định dạng ngày tự do kèm xem trước ngày hôm nay (backend kiểm tra và hiển thị).
+function dateFormatField(label, key, value, placeholder) {
+  updateDatePreview(value);
+  return `<label class="field"><span>${e(t(label))}${infoButton("family.formatHelp")}</span><input list="date-formats" data-scope="family" data-field="${key}" value="${e(value)}" placeholder="${e(placeholder)}"><small class="date-preview ${state.datePreview[value]?.error ? "error" : ""}" data-format-of="${key}">${e(datePreviewText(value))}</small></label>`;
+}
+function datePreviewText(format) {
+  const p = state.datePreview[format];
+  return !format || !p ? "" : p.error ? p.error : t("family.today", { date: p.text });
+}
+function updateDatePreview(format) {
+  if (!format || state.datePreview[format] || !invoke) return;
+  state.datePreview[format] = { text: "…" };
+  invoke("preview_date_format", { format }).then((text) => { state.datePreview[format] = { text }; }, (error) => { state.datePreview[format] = { error: String(error) }; }).finally(showDatePreviews);
+}
+function showDatePreviews() {
+  document.querySelectorAll("[data-format-of]").forEach((node) => { const format = selectedFamily()?.[node.dataset.formatOf] || ""; node.textContent = datePreviewText(format); node.classList.toggle("error", Boolean(state.datePreview[format]?.error)); });
+}
 function familyPage() {
   const family = selectedFamily();
   const items = state.settings.families.map((item, index) => `<button type="button" data-action="select-family" data-index="${index}" class="${index === state.family ? "active" : ""}"><strong>${e(item.name)}</strong><small>${e(item.months === null ? t("family.noExpiry") : t("family.rule", { months: item.months, days: `${item.days >= 0 ? "+" : ""}${item.days}` }))}</small></button>`).join("");
@@ -1219,7 +1359,10 @@ function familyPage() {
       <div class="form-grid">${field(t("family.name"), "family", "name", family.name)}
       ${field(t("family.months"), "family", "months", family.months ?? "", { type: "number", min: 0, placeholder: t("family.monthsPlaceholder") })}
       ${field(t("family.days"), "family", "days", family.days, { type: "number" })}
-      ${field(t("family.dateFormat"), "family", "date_format", family.date_format, { options: [["dd/mm/yyyy", "DD/MM/YYYY"], ["mm/dd/yyyy", "MM/DD/YYYY"], ["yyyy/mm/dd", "YYYY/MM/DD"]] })}
+      ${field(t("family.inputFormat"), "family", "input_format", family.input_format || family.date_format, { options: [["dd/mm/yyyy", "DD/MM/YYYY"], ["mm/dd/yyyy", "MM/DD/YYYY"], ["yyyy/mm/dd", "YYYY/MM/DD"]] })}
+      ${dateFormatField("family.dateFormat", "date_format", family.date_format, "yyyy/mm/dd")}
+      ${dateFormatField("family.expiryFormat", "expiry_format", family.expiry_format || "", t("family.sameFormat"))}
+      <datalist id="date-formats">${dateFormats.map((x) => `<option value="${e(x)}"></option>`).join("")}</datalist>
       ${field(t("family.excluded"), "family", "excluded_dates", family.excluded_dates.join("\n"), { textarea: true, rows: 4, wide: true, placeholder: "2028-02-29" })}
       </div></div>` : `<div class="card">${empty(t("family.noneSelected"), t("family.noneSelectedText"), "◷")}</div>`}</div>`;
 }
@@ -1557,7 +1700,7 @@ function render() {
   const view = `${state.page}|${state.tab}`;
   const scrolls = view === renderedView ? saveScrolls(content) : null;
   renderedView = view;
-  content.innerHTML = ({ overview, input: inputPage, queue: queuePage, admin: adminPage, versions: versionsPage, backup: backupPage })[state.page]();
+  content.innerHTML = ({ overview, input: inputPage, queue: queuePage, admin: adminPage, versions: versionsPage, presets: presetsPage, backup: backupPage })[state.page]();
   fitLayout();
   fitLists(content);
   if (scrolls) restoreScrolls(content, scrolls);
@@ -1572,6 +1715,36 @@ function render() {
   }
 }
 
+// Đọc số trang từng sheet từ template (Excel xuất PDF); sheet bị cắt ngang thì đề nghị sửa.
+async function readPageCounts(v) {
+  const sheets = v.sheets.filter((s) => s.name);
+  const read = async () => {
+    state.working = true; render();
+    try {
+      const pages = sheets.filter((s) => s.page).map((s) => ({ sheet: s.name, setup: s.page }));
+      return await invoke("count_template_pages", { path: v.template, sheets: sheets.map((s) => s.name), pages });
+    } finally { state.working = false; render(); }
+  };
+  toast(t("sheets.readingPages"));
+  let counts = await read();
+  const wide = counts.filter((c) => c.overflow);
+  if (wide.length) {
+    const answer = await choice(t("sheets.overflowTitle"), t("sheets.overflowText", { sheets: wide.map((c) => `${c.sheet} (${c.count})`).join(", ") }), [["keep", t("sheets.overflowKeep")], ["fit", t("sheets.overflowFit")]]);
+    if (answer === "cancel") return;
+    if (answer === "fit") {
+      for (const c of wide) {
+        const sheet = sheets.find((s) => s.name === c.sheet);
+        sheet.page = { ...(sheet.page || emptyPage()), fit: "pages", fit_wide: 1, fit_tall: null, scale: null };
+      }
+      markDirty();
+      counts = await read();
+    }
+  }
+  for (const c of counts) sheets.find((s) => s.name === c.sheet).page_count = c.count;
+  markDirty();
+  toast(t("sheets.pagesRead", { total: counts.reduce((sum, c) => sum + c.count, 0), detail: counts.map((c) => c.count).join(" + ") }));
+}
+
 async function saveSettings() {
   state.working = true; render();
   try {
@@ -1583,6 +1756,57 @@ async function saveSettings() {
 }
 // Cảnh báo của lần in/xuất PDF (vd đã đánh số trang lại khi in).
 function resultWarnings(r) { return (r.warnings || []).map((warning) => `<div class="banner">${e(warning)}</div>`).join(""); }
+// Lưu Preset của một SKU; lỗi thì trả cấu hình về như cũ.
+async function savePrintSets(code, change) {
+  const sku = state.settings.skus.find((s) => s.code === code);
+  const before = sku.print_sets || [];
+  sku.print_sets = change(before);
+  try { await saveSettings(); } catch (error) { sku.print_sets = before; throw error; }
+}
+// Preset đổi tên/xóa: cập nhật lựa chọn đang dùng ở Danh sách in.
+function presetChanged(code, oldName, newName) {
+  for (const batch of state.batches) {
+    const s = batchScope(batch.number);
+    if (batch.sku === code && sameName(s.set, oldName)) s.set = newName;
+  }
+}
+// Thêm (preset = null) hoặc sửa một Preset; lưu ngay vào cấu hình.
+function presetDialog(code, preset) {
+  const documents = savedSku(code).documents;
+  dialog(preset ? t("preset.edit") : t("preset.add"), t("preset.dialogText", { sku: code }), [
+    { name: "name", label: t("scope.setName"), value: preset?.name || "" },
+    { type: "heading", label: t("preset.documents") },
+    ...documents.map((d, i) => ({ type: "checkbox", name: `doc:${i}`, checked: !preset || preset.documents.includes(d.number), label: `${d.number} · ${d.name}` })),
+    { type: "heading", label: "Mixing Lot" },
+    { type: "checkbox", name: "mixing", checked: preset?.require_mixing !== false, label: t("scope.requireMixing") },
+  ], async (data) => {
+    const next = { name: data.name.trim(), documents: documents.filter((d, i) => data[`doc:${i}`]).map((d) => d.number), require_mixing: Boolean(data.mixing) };
+    if (!next.name) throw t("scope.setName");
+    if (!next.documents.length) throw t("scope.empty");
+    if ((savedSku(code).print_sets || []).some((x) => x.name !== preset?.name && sameName(x.name, next.name))) throw t("preset.duplicate", { name: next.name });
+    await savePrintSets(code, (sets) => preset ? sets.map((x) => (x.name === preset.name ? next : x)) : [...sets, next]);
+    // Nội dung đổi: batch đang dùng Preset giữ nguyên lựa chọn, chỉ bỏ tên Preset.
+    if (preset) presetChanged(code, preset.name, preset.documents.join("|") === next.documents.join("|") && (preset.require_mixing !== false) === next.require_mixing ? next.name : "");
+    toast(t("scope.setSaved", { name: next.name }));
+  });
+}
+function presetTable() {
+  const text = state.presetFilter.trim().toLowerCase();
+  const rows = state.persistedSettings.skus.flatMap((sku) => (sku.print_sets || []).map((preset, index) => ({ sku, preset, index })))
+    .filter(({ sku, preset }) => !text || [sku.code, preset.name, ...preset.documents].some((x) => x.toLowerCase().includes(text)))
+    .map(({ sku, preset, index }) => {
+      // Tài liệu đã bị xóa khỏi SKU: hộp thoại Sửa không hiện chúng nên cảnh báo ngay trên bảng.
+      const gone = preset.documents.filter((number) => !sku.documents.some((d) => d.number === number)).length;
+      const warning = gone ? ` <span class="pill danger">${e(t("preset.goneCount", { count: gone }))}</span>` : "";
+      const at = `data-sku="${e(sku.code)}" data-index="${index}"`;
+      return `<tr><td>${e(sku.code)}</td><td><strong>${e(preset.name)}</strong>${warning}</td><td>${e(t(preset.require_mixing === false ? "common.no" : "common.yes"))}</td><td><div class="actions">${button(t("preset.editButton"), "preset-edit", "secondary small", at)}${button(t("common.delete"), "preset-delete", "danger small", at)}</div></td></tr>`;
+    });
+  return table(["SKU", "Preset", t("scope.requireMixing"), ""], rows, t(text ? "preset.noMatch" : "scope.noSets"));
+}
+function presetsPage() {
+  return `${heading(t("preset.kicker"), t("page.presets"), t("preset.description"), button(t("preset.add"), "preset-add", "primary", state.working ? "disabled" : ""))}
+    <div class="card"><input type="search" class="list-search" data-scope="presetfilter" value="${e(state.presetFilter)}" placeholder="${e(t("preset.search"))}" aria-label="${e(t("preset.search"))}"><div id="preset-table">${presetTable()}</div></div>`;
+}
 function resetQueue() { state.preview = null; state.printResult = null; }
 function resetDocSelection() { state.doc = 0; state.version = 0; }
 function indexOf(button) { return Number(button.dataset.index); }
@@ -1783,24 +2007,80 @@ async function action(name, node) {
       let batches;
       try { batches = await invoke("import_excel"); }
       catch (error) { state.batches = []; resetQueue(); throw error; }
-      if (batches) { state.batches = batches; resetQueue(); toast(t("input.done", { count: batches.length })); }
+      if (batches) { state.batches = batches; state.scope = {}; resetQueue(); toast(t("input.done", { count: batches.length })); }
       break;
     }
     case "import-paste":
       try { state.batches = await invoke("import_paste", { text: state.paste }); }
       catch (error) { state.batches = []; resetQueue(); throw error; }
-      resetQueue(); toast(t("input.done", { count: state.batches.length })); break;
+      state.scope = {}; resetQueue(); toast(t("input.done", { count: state.batches.length })); break;
     case "preview":
       if (state.automationRunning) throw t("auto.busy");
+      if (scopeEmpty()) throw t("scope.empty");
       if (!(await versionGate())) break;
-      state.working = true; render();
-      try {
-        state.preview = await invoke("preview_plan", { batches: state.batches, target: targetValue() });
-        state.printSelection = state.preview.plan.jobs.map(() => true);
-        state.pdfExported = false;
-        state.printResult = null; toast(t("queue.checked"));
-      } finally { state.working = false; }
-      break;
+      {
+        const printed = await invoke("reprint_check", { scope: scopeRequest() });
+        if (!printed.length) { await runPreview(scopeRequest(), ""); break; }
+        const list = printed.slice(0, 8).map((p) => `${p.batch} / ${p.document} (${p.issue_date})`).join("; ") + (printed.length > 8 ? ` ${t("reprint.more", { count: printed.length - 8 })}` : "");
+        dialog(t("reprint.title"), t("reprint.text", { list }), [
+          { name: "reason", label: t("reprint.reason") },
+          { name: "issue", label: "Issue Date", options: [["", t("reprint.choose")], ["original", t("reprint.original")], ["today", t("reprint.today")]], value: "" },
+        ], ({ reason, issue }) => {
+          if (!reason.trim()) throw t("reprint.needReason");
+          if (!issue) throw t("reprint.needIssue");
+          const dates = issue === "original" ? Object.fromEntries(printed.map((p) => [`${p.batch}|${p.document}`, p.issue_date])) : {};
+          setTimeout(() => runPreview(scopeRequest(dates), reason.trim()).catch((error) => toast(error, true)));
+        }); return;
+      }
+    case "scope-all": case "scope-none": {
+      const batch = state.batches[indexOf(node)];
+      setScopeDocs(batch, () => name === "scope-all"); batchScope(batch.number).set = ""; scopeChanged(); break;
+    }
+    case "scope-save-set": {
+      if (state.dirty) throw t("scope.saveFirst");
+      const batch = state.batches[indexOf(node)];
+      const documents = scopeDocs(batch).map((d) => d.number);
+      if (!documents.length) throw t("scope.empty");
+      dialog(t("scope.saveSet"), t("scope.saveSetText", { sku: batch.sku, documents: documents.join(", ") }), [{ name: "name", label: t("scope.setName"), value: batchScope(batch.number).set }], async (data) => {
+        const setName = data.name.trim();
+        if (!setName) throw t("scope.setName");
+        await savePrintSets(batch.sku, (sets) => [...sets.filter((x) => !sameName(x.name, setName)), { name: setName, documents, require_mixing: !(batchScope(batch.number).blank && scopeUsesMixing(batch)) }]);
+        batchScope(batch.number).set = setName; toast(t("scope.setSaved", { name: setName }));
+      }); return;
+    }
+    case "scope-delete-set": {
+      if (state.dirty) throw t("scope.saveFirst");
+      const batch = state.batches[indexOf(node)];
+      const setName = batchScope(batch.number).set;
+      dialog(t("scope.deleteSet"), t("scope.deleteSetText", { name: setName }), [], async () => {
+        await savePrintSets(batch.sku, (sets) => sets.filter((x) => !sameName(x.name, setName)));
+        presetChanged(batch.sku, setName, "");
+      }); return;
+    }
+    case "preset-add": {
+      if (state.dirty) throw t("scope.saveFirst");
+      const skus = state.settings.skus.filter((s) => s.documents.length);
+      if (!skus.length) throw t("preset.noSku");
+      dialog(t("preset.add"), t("preset.addText"), [{ name: "sku", label: "SKU", options: skus.map((s) => [s.code, s.code]), value: skus[0].code }], (data) => { setTimeout(() => presetDialog(data.sku, null)); }); return;
+    }
+    case "preset-edit": case "preset-delete": {
+      if (state.dirty) throw t("scope.saveFirst");
+      const { sku } = node.dataset;
+      const preset = savedSku(sku).print_sets[indexOf(node)];
+      if (name === "preset-edit") { presetDialog(sku, preset); return; }
+      dialog(t("scope.deleteSet"), t("scope.deleteSetText", { name: preset.name }), [], async () => {
+        await savePrintSets(sku, (sets) => sets.filter((x) => x.name !== preset.name));
+        presetChanged(sku, preset.name, "");
+      }); return;
+    }
+    case "history-search": await loadHistory(); break;
+    case "history-reprint": {
+      const run = state.history.runs[indexOf(node)];
+      state.batches = structuredClone(run.batches);
+      // Chưa tick tài liệu nào: người dùng chọn đúng tài liệu cần in lại.
+      state.scope = Object.fromEntries(state.batches.map((b) => [b.number, { all: false, docs: {}, blank: false, set: "" }]));
+      resetQueue(); navigate("queue"); toast(t("history.loaded")); return;
+    }
     case "select-all-jobs": case "select-no-jobs":
       state.printSelection = (state.preview?.plan.jobs || []).map(() => name === "select-all-jobs");
       break;
@@ -1860,7 +2140,7 @@ async function action(name, node) {
       dialog(t("dlg.addFamily"), t("dlg.addFamilyText"), [{ name: "name", label: t("family.name") }], ({ name }) => {
         name = name.trim();
         if (!name || state.settings.families.some((f) => f.name === name)) throw t("dlg.familyInvalid");
-        state.settings.families.push({ name, months: null, days: 0, excluded_dates: [], date_format: "yyyy/mm/dd" });
+        state.settings.families.push({ name, months: null, days: 0, excluded_dates: [], date_format: "yyyy/mm/dd", input_format: "yyyy/mm/dd", expiry_format: "" });
         state.family = state.settings.families.length - 1; markDirty();
       }); return;
     case "add-doc":
@@ -1931,6 +2211,8 @@ async function action(name, node) {
       }); return;
     case "delete-doc":
       dialog(t("doc.delete"), t("dlg.deleteDocText", { number: selectedDoc().number }), [], () => {
+        const removed = selectedDoc().number;
+        for (const set of selectedSku().print_sets || []) set.documents = set.documents.filter((n) => n !== removed);
         selectedSku().documents.splice(state.doc, 1); state.doc = Math.max(0, state.doc - 1); state.version = 0; markDirty();
       }); return;
     case "delete-version":
@@ -1948,6 +2230,7 @@ async function action(name, node) {
       if (picked) {
         const v = selectedVersion();
         v.template = picked.path;
+        clearPageCounts(v);
         state.templateSheets[picked.path] = picked.sheets;
         const shown = visibleSheets(picked.sheets);
         if (!v.version_sheet && shown.length) v.version_sheet = shown[0];
@@ -1959,7 +2242,7 @@ async function action(name, node) {
     case "add-sheet": {
       const v = selectedVersion();
       const used = new Set(v.sheets.map((sheet) => sheet.name));
-      v.sheets.push({ name: templateSheets(v)?.find((name) => !used.has(name)) || "", sublot_index: null, page: null });
+      v.sheets.push({ name: templateSheets(v)?.find((name) => !used.has(name)) || "", sublot_index: null, sublot_last: null, page: null, page_count: null });
       state.focusAfterRender = `[data-scope="sheet"][data-index="${v.sheets.length - 1}"][data-field="name"]`;
       markDirty(); break;
     }
@@ -1968,7 +2251,7 @@ async function action(name, node) {
       const used = new Set(v.sheets.map((sheet) => sheet.name));
       const added = (templateSheets(v) || []).filter((name) => !used.has(name));
       if (!added.length) { toast(t("sheets.allAdded")); break; }
-      v.sheets = v.sheets.filter((sheet) => sheet.name).concat(added.map((name) => ({ name, sublot_index: null, page: null })));
+      v.sheets = v.sheets.filter((sheet) => sheet.name).concat(added.map((name) => ({ name, sublot_index: null, sublot_last: null, page: null, page_count: null })));
       markDirty(); toast(t("sheets.added", { count: added.length })); break;
     }
     case "remove-sheet": selectedVersion().sheets.splice(indexOf(node), 1); markDirty(); break;
@@ -1993,9 +2276,9 @@ async function action(name, node) {
       ];
       dialog(t("page.title", { name: sheet.name }), t("page.text"), fields, (data) => {
         const next = data.reset ? null : parsePageSetup(data);
-        sheet.page = next;
+        sheet.page = next; sheet.page_count = null;
         let copied = 0;
-        others.forEach((s, i) => { if (data[`other:${i}`]) { s.page = next ? structuredClone(next) : null; copied++; } });
+        others.forEach((s, i) => { if (data[`other:${i}`]) { s.page = next ? structuredClone(next) : null; s.page_count = null; copied++; } });
         markDirty();
         toast(copied ? t("page.savedCopied", { count: copied }) : t("page.saved"));
       }); return;
@@ -2021,7 +2304,7 @@ async function action(name, node) {
         if (!result) return;
         for (const item of result.sheets) {
           const sheet = v.sheets.find((s) => s.name === item.sheet);
-          if (sheet) sheet.page = isEmptyPage(item.setup) ? null : item.setup;
+          if (sheet) { sheet.page = isEmptyPage(item.setup) ? null : item.setup; sheet.page_count = null; }
         }
         let formatted = 0;
         for (const m of mapped) {
@@ -2035,6 +2318,7 @@ async function action(name, node) {
         toast(`${done}${notes.length ? ` ${notes.join(" ")}` : ""}`, notes.length > 0);
       }); return;
     }
+    case "read-page-counts": await readPageCounts(selectedVersion()); break;
     case "copy-mappings": {
       const v = selectedVersion();
       const counts = new Map();
@@ -2044,7 +2328,7 @@ async function action(name, node) {
       const fields = [
         { name: "source", label: t("copy.source"), options: sources.map(([name, count]) => [name, t("copy.sourceOption", { name, count })]), value: sources[0]?.[0] },
         { type: "heading", label: t("copy.targets") },
-        ...printSheets.map((s, i) => ({ type: "checkbox", name: `target:${i}`, checked: true, label: `${s.name} · ${s.sublot_index === null ? t("copy.unassigned") : t("copy.assigned", { n: s.sublot_index + 1 })}` })),
+        ...printSheets.map((s, i) => ({ type: "checkbox", name: `target:${i}`, checked: true, label: `${s.name} · ${s.sublot_index === null ? t("copy.unassigned") : t("copy.assigned", { n: sublotText(s) })}` })),
         { type: "checkbox", name: "auto", checked: true, label: t("copy.auto") },
       ];
       dialog(t("copy.title"), t("copy.text"), fields, (data) => {
@@ -2128,7 +2412,16 @@ document.addEventListener("input", (event) => {
     markDirty();
     return;
   }
+  if (scope === "history") { state.history.text = node.value; return; }
+  if (scope === "presetfilter") {
+    state.presetFilter = node.value;
+    const box = $("#preset-table");
+    if (box) { box.innerHTML = presetTable(); fitLayout(); }
+    return;
+  }
   if (!scope || scope === "selection") return;
+  // Khoảng sub-batch của sheet: chỉ nhận khi nhập xong (sự kiện change).
+  if (scope === "sheet" && key === "sublots") return;
   if (scope === "packing") {
     const sku = selectedSku();
     if (!sku) return;
@@ -2147,6 +2440,9 @@ document.addEventListener("input", (event) => {
   if (scope === "columns" && key === "states") value = value.split(/[,;]/).map((x) => x.trim()).filter(Boolean);
   if (scope === "update" && key === "times") value = value.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
   if (key === "days") value = value === "" ? null : Number(value);
+  if (scope === "sheet" && key === "page_count") value = value === "" ? null : Number(value);
+  if (scope === "sheet" && key === "name") target.page_count = null;
+  if (scope === "doc" && key === "number") for (const set of selectedSku().print_sets || []) set.documents = set.documents.map((n) => n === target.number ? value : n);
   if (key === "sublot_index") value = value === "" ? null : Number(value) - 1;
   if (scope === "family" && key === "name") {
     const old = target.name;
@@ -2154,11 +2450,35 @@ document.addEventListener("input", (event) => {
   }
   if (scope === "version" && key === "version" && selectedDoc().active_version === target.version) selectedDoc().active_version = value;
   target[key] = value;
+  if (scope === "family" && ["date_format", "expiry_format"].includes(key)) { updateDatePreview(value); showDatePreviews(); }
   markDirty();
 });
 document.addEventListener("change", (event) => {
   const node = event.target;
   if (node.dataset.scope === "selection" && node.dataset.field === "version") { state.version = Number(node.value); render(); }
+  else if (node.dataset.scope === "sheet" && node.dataset.field === "sublots") {
+    const sheet = selectedVersion()?.sheets[indexOf(node)];
+    if (!sheet) return;
+    try { Object.assign(sheet, parseSublots(node.value)); markDirty(); } catch (error) { toast(error, true); }
+    node.value = sublotText(sheet);
+  }
+  else if (node.dataset.scope === "selection" && ["scope-doc", "scope-mixing", "scope-set"].includes(node.dataset.field)) {
+    const batch = state.batches[indexOf(node)];
+    const s = batchScope(batch.number);
+    if (node.dataset.field === "scope-doc") { s.docs[node.dataset.doc] = node.checked; s.set = ""; }
+    else if (node.dataset.field === "scope-mixing") { s.blank = !node.checked; s.set = ""; }
+    else {
+      s.set = node.value;
+      const set = savedSku(batch.sku)?.print_sets?.find((x) => x.name === node.value);
+      if (set) {
+        setScopeDocs(batch, (number) => set.documents.includes(number));
+        s.blank = set.require_mixing === false;
+        const gone = set.documents.filter((n) => !savedSku(batch.sku).documents.some((d) => d.number === n));
+        if (gone.length) toast(t("scope.setMissing", { documents: gone.join(", ") }), true);
+      }
+    }
+    scopeChanged(); render();
+  }
   else if (node.dataset.scope === "selection" && node.dataset.field === "print-job") {
     if (state.preview) {
       state.printSelection = state.preview.plan.jobs.map((_, i) => isJobSelected(i));
@@ -2189,6 +2509,7 @@ document.addEventListener("change", (event) => {
   else if (node.dataset.scope === "version" && node.dataset.field === "version") render();
   else if (node.dataset.scope === "step" && ["action", "element"].includes(node.dataset.field)) render();
   else if (node.dataset.scope === "update" && node.dataset.field === "mode") render();
+  else if (node.dataset.scope === "history") loadHistory();
   else if (node.dataset.scope === "log") {
     state.log[node.dataset.field] = node.value.trim();
     if (node.dataset.field !== "user") state.log.preset = state.log.from || state.log.to ? "" : "24h";

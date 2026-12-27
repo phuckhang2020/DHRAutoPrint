@@ -39,12 +39,13 @@ node --check web/app.js; node --check web/i18n.js  # kiểm tra cú pháp JS
 | `src/i18n.rs` | `tr!("VI", "EN", args)` cho mọi thông báo backend; `set_english`. |
 | `web/app.js`, `web/i18n.js`, `web/index.html` | UI thuần JS (render bằng template string, luôn `e()`/`escapeHtml`), chuỗi giao diện qua `t(key)`; từ điển `[vi, en]` trong `i18n.js`. Hướng dẫn chỉ hiện qua `infoButton(keys)`/`infoText(text, copy)` (popover `#info-pop`), không viết đoạn `help` tĩnh; danh sách cuộn `.scroll-list[data-rows=N]` + `fitLists()`; tab Dung dịch/Windchill dùng `sectionLayout` (`state.solSection`/`windchillSection`). |
 
-## Mô hình dữ liệu ánh xạ (20 nguồn)
+## Mô hình dữ liệu ánh xạ (22 nguồn)
 
 `text`, `number` (giá trị cố định ở `argument`), `batch`, `sub_batch` (Sub
 Batch Number đầy đủ), `sub_batch_text` (hậu tố sau `<batch>-`), `mixing_batch`
 (Mixing Lot), `batch_quantity`, `sub_batch_quantity`, `sub_batch_count` (số dòng
-sub-batch của batch), `issue_date`,
+sub-batch của batch), `min_sub_batch_quantity`/`max_sub_batch_quantity` (Sub Batch Quantity
+nhỏ nhất/lớn nhất trong batch, cấp batch, không cần `sublot_index`), `issue_date`,
 `manufacturing_date` (Planned Date), `expiry_date`, `formula` (bắt đầu `=`),
 `custom` (`argument` = tên trong `Settings.custom_values`), `sku_revision`
 (revision Released của SKU từ dữ liệu phiên bản; `prepare(..., versions)`, thiếu → lỗi),
@@ -82,12 +83,31 @@ bản sao ở cả bước chuẩn bị lẫn in, chọn lại `ActivePrinter` q
 trong `finally`. Chưa thử trên máy in 2 mặt thật.
 `page_setup.ps1` chỉ lấy ngắt thủ công (`xlPageBreakManual`) và không đọc khổ
 giấy (Excel trả khổ mặc định của máy in). JS: `parsePageSetup`/`pageSummary`.
+**Số trang khai báo (v1.5.0):** `PrintSheet.page_count` (đọc bằng `count_template_pages`:
+`page_setup.ps1` nhận `count_pages`, áp thiết lập trang rồi xuất PDF từng sheet, `pdf::page_count` đếm;
+`overflow` = có ngắt cột tự động, UI đề nghị Fit 1 trang ngang) → `PrintJob.page_counts`. Tài liệu nhiều
+sheet đã khai báo đủ: đánh số theo số khai báo, KHÔNG dùng `Pages.Count`; bước Validate xuất PDF cả nhóm
+(`Export-PageCheck`, xuất từng sheet khi tổng lệch) và `excel.rs::page_check` → `ExcelResult.blocked`
+(`print_preview_run` từ chối). Một sheet: `&N` để Excel tự điền. Chưa khai báo: cách đếm cũ ở trên + cảnh báo.
+Đổi template/thiết lập trang phải xóa `page_count` (`clearPageCounts`). `src/page_apply.ps1` (`Set-PageSetup`)
+được `run_script` ghép vào đầu cả hai script.
+
+Phạm vi in: `domain::BatchScope { batch, documents: [{ number, issue_date }], blank_mixing }` truyền vào
+`check_versions`/`preview_plan`/`reprint_check`; `prepare` bỏ qua tài liệu ngoài phạm vi trước khi đọc template.
+Preset: `Sku.print_sets: [PrintSet { name, documents, require_mixing }]`, trang nav `presets` (`presetsPage`, `presetDialog`);
+UI "Mixing Lot Require" = nghịch đảo `blank_mixing`. Lịch sử in: bảng `print_runs` (`storage::add_print_run/print_history/first_printed`),
+chỉ ghi lệnh in thật; tài liệu đã từng in → bắt buộc `reason`.
+
+Nhiều sub/sheet: `PrintSheet.sublot_index` (đầu) + `sublot_last` (cuối, `None` = 1 sub), `sublots()` ↔ `sublotRange`/`parseSublots`
+trong `app.js`; sheet in khi sub đầu < số sub Input (số sub luôn theo Input, liền mạch từ 1, không có chọn từng sub).
+Khoảng sub do người dùng nhập tay, không thêm tự nhận diện trừ khi được yêu cầu.
+
 Định dạng ô: `Mapping.format: Option<CellFormat>` → `CellWrite.style` →
 `Set-CellStyle` trong `excel.ps1` (áp theo từng MergeArea; vùng cắt ngang ô gộp
 làm Excel đặt font sai; bỏ `number_format` với ô `date`). `page_setup.ps1` nhận
 `cells` và trả `formats` (`Get-CellFormat`). JS: `formatFields`/`parseFormat`/
-`formatSummary`. Định dạng ngày Family: `dd/mm/yyyy | mm/dd/yyyy | yyyy/mm/dd`
-(`yyyy-mm-dd` cũ được migrate); `jobs::excel_date_format` escape `/`. `issue_date` đặt `CellWrite.keep_format` → `excel.ps1` giữ NumberFormat của ô template (trừ General/`@`); `number_format` của ánh xạ issue_date được ưu tiên.
+`formatSummary`. Định dạng ngày Family: `input_format` (đọc Planned Date: `dd/mm/yyyy | mm/dd/yyyy | yyyy/mm/dd`),
+`date_format` (ghi ra, tự do), `expiry_format` (trống = `date_format`); `src/date_format.rs`: `validate`/`render`/`to_excel` (tên tháng/thứ luôn tiếng Anh). `issue_date` đặt `CellWrite.keep_format` → `excel.ps1` giữ NumberFormat của ô template (trừ General/`@`); `number_format` của ánh xạ issue_date được ưu tiên.
 Ba nguồn `sub_batch`/`sub_batch_text`/`sub_batch_quantity` cần `sublot_index` (lưu từ 0, UI hiển thị từ 1); sub-batch
 không tồn tại → cả ba nguồn (kể cả qua custom) ghi `N/A`. `default_value` chỉ còn để đọc cấu hình cũ.
 
@@ -127,4 +147,7 @@ hoặc commit message. Có thể dùng chúng trên máy để kiểm thử th�
 
 - v1.0.0 (2026-11-23) đã được người dùng thử OK trên máy công ty, gồm Windchill
   thật (hai script kiểm tra SKU/tài liệu, Quản lý phiên bản, định dạng ô).
+- v1.5.0 (phát hành 2026-12-27, người dùng đã thử giao diện OK): số trang khai báo đã kiểm chứng bằng
+  Xuất PDF lặp lại; chưa thử in giấy. `PrintOut` vẫn phân trang lại lúc in; nếu còn lệch trên giấy
+  thì cân nhắc in từ PDF.
 - Còn ít được thử: chế độ cập nhật tự động hẹn giờ và tự động khi mở app.
